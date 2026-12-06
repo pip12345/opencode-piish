@@ -1,0 +1,8 @@
+{
+  "name": "ctx-bar",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.tsx"
+  }
+}
