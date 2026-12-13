@@ -1,0 +1,175 @@
+/**
+ * Session data for the /resume and /tree views.
+ *
+ * A fork in OpenCode V2 is a top-level session (no `parentID`) with a
+ * `fork: { sessionID, boundary }` link to the session it was copied from.
+ * Sessions with a `parentID` are subagent runs, so they are never listed here.
+ *
+ * A "family" is one conversation: a session that is not a fork, plus every
+ * fork reachable from it through `fork.sessionID`.
+ *
+ * A fork's message list starts with copies of the source session's history,
+ * followed by a synthetic message with ID `msg_fork_notice_<forkID>`. Messages
+ * after that notice are the fork's own. Copies get new IDs, so the notice is
+ * the only reliable marker of where a fork's own messages begin.
+ */
+import type { OpenCodeClient, Project, SessionInfo, SessionMessageInfo } from "@opencode/client"
+
+/** Upper bound on session list pages, so a server bug cannot loop forever. */
+const MAX_PAGES = 50
+const PAGE_SIZE = 100
+
+export type Family = {
+  readonly root: SessionInfo
+  readonly members: readonly SessionInfo[]
+  /** The member used most recently. /resume opens this one. */
+  readonly latest: SessionInfo
+  readonly lastActive: number
+}
+
+export function lastActive(session: SessionInfo): number {
+  return Math.max(session.time.updated, session.time.viewed ?? 0)
+}
+
+/** Every non-archived top-level session (roots and forks) in every project. */
+export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[]> {
+  const sessions: SessionInfo[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < MAX_PAGES; page++) {
+    // A cursor carries the first page's filters, so later pages send only it.
+    const response = await client.session.list(
+      cursor ? { cursor } : { parentID: "null", archived: false, limit: PAGE_SIZE },
+    )
+    sessions.push(...response.data)
+    const next = response.cursor.next
+    if (!next || response.data.length === 0) break
+    cursor = next
+  }
+  return sessions
+}
+
+export async function loadProjects(client: OpenCodeClient): Promise<Project[]> {
+  return client.project.list()
+}
+
+/**
+ * Follows fork links up to the conversation's first session. A fork whose
+ * source was deleted or archived becomes the root of its own family.
+ */
+export function rootOf(session: SessionInfo, byID: ReadonlyMap<string, SessionInfo>): SessionInfo {
+  let current = session
+  const seen = new Set<string>([current.id])
+  while (current.fork) {
+    const source = byID.get(current.fork.sessionID)
+    if (!source || seen.has(source.id)) break
+    seen.add(source.id)
+    current = source
+  }
+  return current
+}
+
+export function buildFamilies(sessions: readonly SessionInfo[]): Family[] {
+  const byID = new Map(sessions.map((session) => [session.id, session]))
+  const groups = new Map<string, SessionInfo[]>()
+  for (const session of sessions) {
+    const root = rootOf(session, byID)
+    const members = groups.get(root.id) ?? []
+    members.push(session)
+    groups.set(root.id, members)
+  }
+  return [...groups.entries()].map(([rootID, members]) => {
+    const latest = members.reduce((best, s) => (lastActive(s) > lastActive(best) ? s : best))
+    return { root: byID.get(rootID)!, members, latest, lastActive: lastActive(latest) }
+  })
+}
+
+export function projectName(project: Project | undefined, fallback: string): string {
+  if (project?.name) return project.name
+  if (!project) return fallback
+  return project.canonical.split("/").filter(Boolean).pop() ?? project.canonical
+}
+
+/** The project whose directory contains `directory` most specifically. */
+export function projectForDirectory(projects: readonly Project[], directory: string | undefined) {
+  if (!directory) return undefined
+  return projects
+    .filter((p) => directory === p.canonical || directory.startsWith(p.canonical.replace(/\/$/, "") + "/"))
+    .sort((a, b) => b.canonical.length - a.canonical.length)[0]
+}
+
+export type UserMessage = { readonly id: string; readonly text: string; readonly sessionID: string }
+
+/** One family member's messages, split into what it copied and what it added. */
+export type MemberMessages = {
+  readonly session: SessionInfo
+  /** Every message in the session, copied history included, in order. */
+  readonly all: readonly SessionMessageInfo[]
+  /** Index in `all` of each message, for locating fork boundaries. */
+  readonly position: ReadonlyMap<string, number>
+  /** The session's own user messages, after any fork notice. */
+  readonly users: readonly UserMessage[]
+}
+
+export function memberMessages(session: SessionInfo, all: readonly SessionMessageInfo[]): MemberMessages {
+  const notice = all.findIndex((m) => m.id === `msg_fork_notice_${session.id}`)
+  const own = notice === -1 ? all : all.slice(notice + 1)
+  const users = own.flatMap((m) =>
+    m.type === "user" ? [{ id: m.id, text: (m as { text?: string }).text ?? "", sessionID: session.id }] : [],
+  )
+  return { session, all, position: new Map(all.map((m, i) => [m.id, i])), users }
+}
+
+/**
+ * Where a fork leaves its source: the source's last own user message whose
+ * turn the fork keeps. `undefined` means the fork keeps none of the source's
+ * own user messages, for example when it was forked inside history the source
+ * itself had copied.
+ */
+export function forkAnchor(source: MemberMessages, fork: SessionInfo): string | undefined {
+  const boundary = fork.fork?.boundary
+  if (!boundary) return undefined
+  const index = source.position.get(boundary.messageID)
+  if (index === undefined) return undefined
+  const cutoff = boundary.type === "before" ? index : index + 1
+  let anchor: string | undefined
+  for (const user of source.users) {
+    if ((source.position.get(user.id) ?? Infinity) < cutoff) anchor = user.id
+  }
+  return anchor
+}
+
+/**
+ * The user messages a session's conversation consists of, oldest first:
+ * the kept part of each ancestor, then the session's own messages. With
+ * `before`, the session's own part stops before that message.
+ */
+export function pathTo(
+  sessionID: string,
+  members: ReadonlyMap<string, MemberMessages>,
+  before?: string,
+): UserMessage[] {
+  const chain: MemberMessages[] = []
+  const seen = new Set<string>()
+  let current = members.get(sessionID)
+  while (current && !seen.has(current.session.id)) {
+    seen.add(current.session.id)
+    chain.unshift(current)
+    const source = current.session.fork?.sessionID
+    current = source ? members.get(source) : undefined
+  }
+  const path: UserMessage[] = []
+  chain.forEach((member, i) => {
+    const next = chain[i + 1]
+    let users = member.users
+    if (next) {
+      const anchor = forkAnchor(member, next.session)
+      const end = anchor === undefined ? 0 : users.findIndex((u) => u.id === anchor) + 1
+      users = users.slice(0, end)
+    } else if (before !== undefined) {
+      const end = users.findIndex((u) => u.id === before)
+      users = end === -1 ? users : users.slice(0, end)
+    }
+    path.push(...users)
+  })
+  return path
+}

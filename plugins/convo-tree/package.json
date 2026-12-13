@@ -1,0 +1,8 @@
+{
+  "name": "convo-tree",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.tsx"
+  }
+}

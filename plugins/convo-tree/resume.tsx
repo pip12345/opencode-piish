@@ -1,0 +1,191 @@
+/**
+ * /resume: every conversation, grouped by project. Forks are folded into
+ * their conversation (see sessions.ts), and Enter opens whichever session of
+ * the conversation was used last. /tree shows the forks themselves.
+ */
+import { usePlugin } from "@opencode/plugin/tui"
+import type { Destination } from "@opencode/plugin/tui/context"
+import type { Project } from "@opencode/client"
+import { createMemo, createSignal, Match, Switch } from "solid-js"
+import { oneLine, timeAgo, TreeList, type TreeNode } from "./list"
+import {
+  buildFamilies,
+  loadProjects,
+  loadSessions,
+  projectForDirectory,
+  projectName,
+  type Family,
+} from "./sessions"
+import { renameSession } from "./actions"
+
+type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
+
+export function ResumeView(props: { readonly back: Destination }) {
+  const context = usePlugin()
+  const [state, setState] = createSignal<Loaded | { error: string } | undefined>()
+  const [filter, setFilter] = createSignal("")
+  const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
+
+  // The current project is where the view was opened from: the session's
+  // project, or else the project containing the TUI's directory.
+  const currentProjectID = (projects: readonly Project[]) => {
+    const back = props.back
+    if (back.type === "session") {
+      const session = context.data.session.get(back.sessionID)
+      if (session) return session.projectID
+    }
+    const directory = (context.location ?? context.data.location.default())?.directory
+    return projectForDirectory(projects, directory)?.id
+  }
+
+  const load = async (first: boolean) => {
+    try {
+      const [sessions, projects] = await Promise.all([loadSessions(context.client), loadProjects(context.client)])
+      const families = buildFamilies(sessions)
+      if (first) {
+        // Only the current project starts expanded.
+        const current = currentProjectID(projects)
+        const projectIDs = new Set(families.map((f) => f.root.projectID))
+        setCollapsed(new Set([...projectIDs].filter((id) => id !== current).map((id) => `p:${id}`)))
+      }
+      setState({ families, projects })
+    } catch (error) {
+      setState({ error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  void load(true)
+
+  const loaded = () => {
+    const value = state()
+    return value && "families" in value ? value : undefined
+  }
+  const error = () => {
+    const value = state()
+    return value && "error" in value ? value.error : undefined
+  }
+
+  const familiesByKey = createMemo(() => {
+    const map = new Map<string, Family>()
+    for (const f of loaded()?.families ?? []) map.set(`c:${f.root.id}`, f)
+    return map
+  })
+
+  const roots = createMemo((): TreeNode[] => {
+    const value = loaded()
+    if (!value) return []
+    const query = filter().toLowerCase()
+    const matches = (family: Family) =>
+      !query || family.members.some((s) => (s.title ?? "").toLowerCase().includes(query))
+    const current = currentProjectID(value.projects)
+    const projects = new Map(value.projects.map((p) => [p.id, p]))
+
+    const groups = new Map<string, Family[]>()
+    for (const family of value.families) {
+      if (!matches(family)) continue
+      const list = groups.get(family.root.projectID) ?? []
+      list.push(family)
+      groups.set(family.root.projectID, list)
+    }
+    const latest = (families: Family[]) => Math.max(...families.map((f) => f.lastActive))
+    return [...groups.entries()]
+      .sort(([a, fa], [b, fb]) => {
+        if (a === current) return -1
+        if (b === current) return 1
+        return latest(fb) - latest(fa)
+      })
+      .map(([projectID, families]) => {
+        const project = projects.get(projectID)
+        return {
+          key: `p:${projectID}`,
+          label: projectName(project, projectID),
+          meta: project ? context.ui.format.path(project.canonical) : undefined,
+          tone: "accent" as const,
+          children: families
+            .sort((a, b) => b.lastActive - a.lastActive)
+            .map((family) => {
+              const forks = family.members.length - 1
+              return {
+                key: `c:${family.root.id}`,
+                label: oneLine(family.root.title ?? "Untitled"),
+                meta: [forks ? `${forks} fork${forks === 1 ? "" : "s"}` : "", timeAgo(family.lastActive)]
+                  .filter(Boolean)
+                  .join(" · "),
+              }
+            }),
+        }
+      })
+  })
+
+  // While filtering, every project with a match is shown expanded.
+  const effectiveCollapsed = createMemo(() => (filter() ? new Set<string>() : collapsed()))
+
+  const open = (node: TreeNode) => {
+    const family = familiesByKey().get(node.key)
+    if (family) {
+      context.ui.router.navigate({ type: "session", sessionID: family.latest.id })
+      return
+    }
+    const next = new Set(collapsed())
+    if (next.has(node.key)) next.delete(node.key)
+    else next.add(node.key)
+    setCollapsed(next)
+  }
+
+  const back = () => {
+    if (filter()) setFilter("")
+    else context.ui.router.navigate(props.back)
+  }
+
+  return (
+    <Switch>
+      <Match when={error()}>
+        {(message: () => string) => (
+          <box paddingLeft={2} paddingTop={1}>
+            <text>
+              <span style={{ fg: context.theme.text.feedback.error.base }}>{`Could not load sessions: ${message()}`}</span>
+            </text>
+          </box>
+        )}
+      </Match>
+      <Match when={loaded()}>
+        <TreeList
+          title={filter() ? `Resume · filter: ${filter()}` : "Resume"}
+          hints="↑↓/jk move · ←→/hl fold · enter open · r rename · / filter · esc back"
+          roots={roots()}
+          collapsed={effectiveCollapsed()}
+          onCollapsedChange={setCollapsed}
+          onOpen={open}
+          onBack={back}
+          commands={(selected) => [
+            {
+              bind: "/",
+              run: async () => {
+                const value = await context.ui.dialog.prompt({
+                  title: "Filter conversations",
+                  placeholder: "Part of a title",
+                  value: filter(),
+                })
+                if (value !== undefined) setFilter(value.trim())
+              },
+            },
+            {
+              bind: "r",
+              run: async () => {
+                const family = selected ? familiesByKey().get(selected.key) : undefined
+                if (!family) return
+                if (await renameSession(context, family.root)) void load(false)
+              },
+            },
+          ]}
+        />
+      </Match>
+      <Match when={true}>
+        <box paddingLeft={2} paddingTop={1}>
+          <text>
+            <span style={{ fg: context.theme.text.muted }}>Loading conversations…</span>
+          </text>
+        </box>
+      </Match>
+    </Switch>
+  )
+}
