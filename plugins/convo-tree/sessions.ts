@@ -111,7 +111,12 @@ export function projectForDirectory(projects: readonly Project[], directory: str
     .sort((a, b) => b.canonical.length - a.canonical.length)[0]
 }
 
-export type UserMessage = { readonly id: string; readonly text: string; readonly sessionID: string }
+export type UserMessage = {
+  readonly id: string
+  readonly text: string
+  readonly sessionID: string
+  readonly created: number
+}
 
 /** One family member's messages, split into what it copied and what it added. */
 export type MemberMessages = {
@@ -127,7 +132,9 @@ export type MemberMessages = {
 export function memberMessages(session: SessionInfo, all: readonly SessionMessageInfo[]): MemberMessages {
   const own = all.filter((m) => m.time.created >= session.time.created)
   const users = own.flatMap((m) =>
-    m.type === "user" ? [{ id: m.id, text: (m as { text?: string }).text ?? "", sessionID: session.id }] : [],
+    m.type === "user"
+      ? [{ id: m.id, text: (m as { text?: string }).text ?? "", sessionID: session.id, created: m.time.created }]
+      : [],
   )
   return { session, all, position: new Map(all.map((m, i) => [m.id, i])), users }
 }
@@ -149,6 +156,80 @@ export function forkAnchor(source: MemberMessages, fork: SessionInfo): string | 
     if ((source.position.get(user.id) ?? Infinity) < cutoff) anchor = user.id
   }
   return anchor
+}
+
+/**
+ * One entry in the message tree. A fork that has no messages of its own yet
+ * is shown as an `empty` entry so it can still be opened and renamed.
+ */
+export type TreeItem =
+  | {
+      readonly kind: "message"
+      readonly owner: SessionInfo
+      readonly message: UserMessage
+      /** First message of a fork, where that branch begins. */
+      readonly forkStart: boolean
+      readonly children: readonly TreeItem[]
+    }
+  | { readonly kind: "empty"; readonly session: SessionInfo; readonly children: readonly TreeItem[] }
+
+/**
+ * A family's user messages as one tree, the way pi shows a session: each
+ * message's children are what came next, so a message has several children
+ * only where the conversation branched. Children are ordered oldest first.
+ *
+ * A session's first own message continues from where the session was forked:
+ * its fork anchor in the source session. A fork that keeps none of its
+ * source's own messages continues from wherever the source itself began.
+ */
+export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeItem[] {
+  const startOf = (session: SessionInfo, seen: Set<string>): string | undefined => {
+    if (!session.fork || seen.has(session.id)) return undefined
+    seen.add(session.id)
+    const source = members.get(session.fork.sessionID)
+    if (!source) return undefined
+    return forkAnchor(source, session) ?? startOf(source.session, seen)
+  }
+
+  // Entries waiting under the message they follow; `undefined` is the top.
+  type Pending =
+    | { kind: "message"; owner: SessionInfo; message: UserMessage; forkStart: boolean; time: number }
+    | { kind: "empty"; session: SessionInfo; time: number }
+  const after = new Map<string | undefined, Pending[]>()
+  const add = (at: string | undefined, entry: Pending) => after.set(at, [...(after.get(at) ?? []), entry])
+
+  for (const member of members.values()) {
+    const session = member.session
+    if (member.users.length === 0) {
+      if (session.fork) add(startOf(session, new Set()), { kind: "empty", session, time: session.time.created })
+      continue
+    }
+    member.users.forEach((message, i) =>
+      add(i === 0 ? startOf(session, new Set()) : member.users[i - 1].id, {
+        kind: "message",
+        owner: session,
+        message,
+        forkStart: i === 0 && Boolean(session.fork),
+        time: message.created,
+      }),
+    )
+  }
+
+  const build = (at: string | undefined): TreeItem[] =>
+    (after.get(at) ?? [])
+      .sort((a, b) => a.time - b.time)
+      .map((entry) =>
+        entry.kind === "empty"
+          ? { kind: "empty", session: entry.session, children: [] }
+          : {
+              kind: "message",
+              owner: entry.owner,
+              message: entry.message,
+              forkStart: entry.forkStart,
+              children: build(entry.message.id),
+            },
+      )
+  return build(undefined)
 }
 
 /**

@@ -1,7 +1,8 @@
 /**
- * /tree: one conversation with all of its forks. Each session lists its own
- * user messages, and each fork hangs under the message it branched after.
- * Messages on the current session's path are shown normally, others muted.
+ * /tree: one conversation with all of its forks, drawn pi style as a tree of
+ * user messages (see messageTree). Unbranched stretches read as a straight
+ * column, and the path from the first message to the current session is
+ * highlighted while other branches are muted.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -10,13 +11,14 @@ import { createMemo, createSignal, Match, Switch } from "solid-js"
 import { branch, renameSession } from "./actions"
 import { oneLine, timeAgo, TreeList, type TreeNode } from "./list"
 import {
-  forkAnchor,
   loadMessages,
   loadSessions,
   memberMessages,
+  messageTree,
   pathTo,
   rootOf,
   type MemberMessages,
+  type TreeItem,
   type UserMessage,
 } from "./sessions"
 
@@ -71,55 +73,43 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const targets = new Map<string, Target>()
     if (!value) return { roots: [] as TreeNode[], targets }
     const onPath = new Set(currentPath().map((u) => u.id))
+    const here = hereKey()
 
-    // Forks of each session, keyed by the user message they branch after.
-    // The `undefined` key holds forks that keep none of the session's own
-    // messages; they are listed right under the session.
-    const forksOf = new Map<string, Map<string | undefined, SessionInfo[]>>()
-    for (const member of value.members.values()) {
-      const sourceID = member.session.fork?.sessionID
-      const source = sourceID ? value.members.get(sourceID) : undefined
-      if (!source) continue
-      const anchors = forksOf.get(source.session.id) ?? new Map<string | undefined, SessionInfo[]>()
-      const anchor = forkAnchor(source, member.session)
-      anchors.set(anchor, [...(anchors.get(anchor) ?? []), member.session])
-      forksOf.set(source.session.id, anchors)
-    }
-
-    const sessionNode = (session: SessionInfo): TreeNode => {
-      const member = value.members.get(session.id)!
-      const anchors = forksOf.get(session.id)
-      const forksAt = (anchor: string | undefined) =>
-        (anchors?.get(anchor) ?? []).sort((a, b) => a.time.created - b.time.created).map(sessionNode)
-      const key = `s:${session.id}`
-      targets.set(key, { kind: "session", session })
-      const here = session.id === props.sessionID
+    const toNode = (item: TreeItem): TreeNode => {
+      if (item.kind === "empty") {
+        const key = `s:${item.session.id}`
+        targets.set(key, { kind: "session", session: item.session })
+        return {
+          key,
+          label: `⑂ ${oneLine(item.session.title ?? "Untitled", 40)} · (no messages yet)`,
+          meta: key === here ? "● here" : timeAgo(item.session.time.created),
+          tone: key === here ? "accent" : "muted",
+        }
+      }
+      const key = `m:${item.owner.id}:${item.message.id}`
+      targets.set(key, { kind: "message", owner: item.owner, message: item.message })
+      // A fork's name is shown where its branch begins.
+      const fork = item.forkStart ? `⑂ ${oneLine(item.owner.title ?? "Untitled", 30)} · ` : ""
       return {
         key,
-        label: `${session.fork ? "⑂ " : ""}${oneLine(session.title ?? "Untitled")}`,
-        meta: `${here ? "● here · " : ""}${timeAgo(Math.max(session.time.updated, session.time.viewed ?? 0))}`,
-        tone: here ? "accent" : "base",
-        children: [
-          ...forksAt(undefined),
-          ...member.users.map((message): TreeNode => {
-            const messageKey = `m:${session.id}:${message.id}`
-            targets.set(messageKey, { kind: "message", owner: session, message })
-            return {
-              key: messageKey,
-              label: `› ${oneLine(message.text) || "(attachment only)"}`,
-              tone: onPath.has(message.id) ? "base" : "muted",
-              children: forksAt(message.id),
-            }
-          }),
-        ],
+        label: `${fork}› ${oneLine(item.message.text) || "(attachment only)"}`,
+        meta: key === here ? "● here" : undefined,
+        tone: onPath.has(item.message.id) ? "accent" : "muted",
+        children: item.children.map(toNode),
       }
     }
-    return { roots: [sessionNode(value.root)], targets }
+    return { roots: messageTree(value.members).map(toNode), targets }
   })
 
-  const initialKey = () => {
-    const last = currentPath().at(-1)
-    return last ? `m:${last.sessionID}:${last.id}` : `s:${props.sessionID}`
+  /**
+   * The row for the current session: its last message, or the session itself
+   * when it is a fork with no messages of its own yet.
+   */
+  const hereKey = () => {
+    const value = loaded()
+    const own = value?.members.get(props.sessionID)?.users ?? []
+    const last = own.at(-1)
+    return last ? `m:${props.sessionID}:${last.id}` : `s:${props.sessionID}`
   }
 
   const openBranchDialog = async (owner: SessionInfo, message: UserMessage) => {
@@ -193,9 +183,9 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const name = `"${oneLine(session.title ?? "Untitled", 40)}"`
     const here = session.id === props.sessionID
     if (target.kind === "session") {
-      return `${session.fork ? "Branch" : "Conversation"} ${name}${here ? " (you are here)" : ""} · enter: open it`
+      return `Empty branch ${name}${here ? " (you are here)" : ""} · enter: open it · r: rename it`
     }
-    return `Your message in ${name} · enter: ${here ? "stay in this session" : "open that session"} · b: branch off after this message`
+    return `In ${name} · enter: ${here ? "stay here" : "open that session"} · b: branch after this message · r: rename the session`
   }
 
   return (
@@ -212,11 +202,12 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       <Match when={loaded()}>
         <TreeList
           title={`Tree · ${oneLine(loaded()?.root.title ?? "Untitled", 80)}`}
-          hints="↑↓ move · ←→ fold · enter go to · b branch · r rename · esc back   (⑂ = branch, › = your message)"
+          hints="↑↓ move · ←→ fold · enter go to · b branch · r rename · esc back   (highlighted = your path, ⑂ = branch start)"
           roots={model().roots}
+          linear
           collapsed={collapsed()}
           onCollapsedChange={setCollapsed}
-          initialKey={initialKey()}
+          initialKey={hereKey()}
           onOpen={open}
           onBack={() => context.ui.router.navigate(props.back)}
           status={status}

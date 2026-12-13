@@ -21,26 +21,48 @@ export type TreeNode = {
 type Row = {
   readonly node: TreeNode
   readonly prefix: string
+  /** The foldable node this row sits under; Left moves there. */
   readonly parent: string | undefined
 }
 
 /** Lines used by the title, the blank line under it, the status and hint lines. */
 const CHROME_LINES = 6
 
-function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boolean): Row[] {
+/**
+ * Whether a node can be folded. In linear mode a single child is just the
+ * next line of the same branch, so only nodes where the tree splits fold.
+ */
+function isFoldable(node: TreeNode, linear: boolean): boolean {
+  return (node.children?.length ?? 0) > (linear ? 1 : 0)
+}
+
+/**
+ * Turns the tree into display rows with connector prefixes.
+ *
+ * Normal mode indents every level. Linear mode (pi style) keeps a node's only
+ * child on the same indentation, so an unbranched conversation reads as one
+ * straight column and indentation appears only where the tree splits.
+ */
+function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boolean, linear: boolean): Row[] {
   const rows: Row[] = []
-  // Top-level nodes have no connector. Their children start a fresh set of
-  // connectors, and deeper levels extend the prefix of their parent.
-  const walk = (nodes: readonly TreeNode[], prefix: string, parent: string | undefined, top: boolean) => {
+  const emit = (node: TreeNode, linePrefix: string, childPrefix: string, parent: string | undefined) => {
+    rows.push({ node, prefix: linePrefix, parent })
+    const children = node.children ?? []
+    if (children.length === 0) return
+    if (isFoldable(node, linear) && isCollapsed(node.key)) return
+    if (linear && children.length === 1) emit(children[0], childPrefix, childPrefix, parent)
+    else branches(children, childPrefix, node.key)
+  }
+  const branches = (nodes: readonly TreeNode[], prefix: string, parent: string | undefined) => {
     nodes.forEach((node, i) => {
       const last = i === nodes.length - 1
-      rows.push({ node, prefix: top ? "" : prefix + (last ? "└─ " : "├─ "), parent })
-      if (node.children?.length && !isCollapsed(node.key)) {
-        walk(node.children, top ? "" : prefix + (last ? "   " : "│  "), node.key, false)
-      }
+      emit(node, prefix + (last ? "└─ " : "├─ "), prefix + (last ? "   " : "│  "), parent)
     })
   }
-  walk(roots, "", undefined, true)
+  // Top-level nodes have no connector, except that several roots of one
+  // linear tree are alternatives and are drawn as branches.
+  if (linear && roots.length > 1) branches(roots, "", undefined)
+  else for (const root of roots) emit(root, "", "", undefined)
   return rows
 }
 
@@ -48,6 +70,8 @@ export function TreeList(props: {
   readonly title: string
   readonly hints: string
   readonly roots: readonly TreeNode[]
+  /** Pi-style layout: an only child continues its parent's line. See flatten. */
+  readonly linear?: boolean
   readonly collapsed: ReadonlySet<string>
   readonly onCollapsedChange: (next: Set<string>) => void
   readonly initialKey?: string
@@ -67,7 +91,9 @@ export function TreeList(props: {
   onCleanup(() => context.renderer.off("resize", onResize))
   const viewport = () => Math.max(1, height() - CHROME_LINES)
 
-  const rows = createMemo(() => flatten(props.roots, (key) => props.collapsed.has(key)))
+  const rows = createMemo(() =>
+    flatten(props.roots, (key) => props.collapsed.has(key), props.linear ?? false),
+  )
   const [selectedKey, setSelectedKey] = createSignal(props.initialKey)
   const index = createMemo(() => {
     const i = rows().findIndex((row) => row.node.key === selectedKey())
@@ -95,28 +121,28 @@ export function TreeList(props: {
     else next.delete(key)
     props.onCollapsedChange(next)
   }
-  const hasChildren = (row: Row | undefined) => Boolean(row?.node.children?.length)
+  const foldable = (row: Row | undefined) => (row ? isFoldable(row.node, props.linear ?? false) : false)
 
   const collapseOrParent = () => {
     const row = selected()
     if (!row) return
-    if (hasChildren(row) && !props.collapsed.has(row.node.key)) setCollapsed(row.node.key, true)
+    if (foldable(row) && !props.collapsed.has(row.node.key)) setCollapsed(row.node.key, true)
     else if (row.parent) setSelectedKey(row.parent)
   }
   const expandOrChild = () => {
     const row = selected()
-    if (!row || !hasChildren(row)) return
+    if (!row || !foldable(row)) return
     if (props.collapsed.has(row.node.key)) setCollapsed(row.node.key, false)
     else selectIndex(index() + 1)
   }
   const toggle = () => {
     const row = selected()
-    if (row && hasChildren(row)) setCollapsed(row.node.key, !props.collapsed.has(row.node.key))
+    if (row && foldable(row)) setCollapsed(row.node.key, !props.collapsed.has(row.node.key))
   }
 
   context.keymap.layer(() => ({
-    // Built-in layers use priorities up to about 100, and one of them binds
-    // Esc to interrupting the session. This view must win so Esc goes back.
+    // Above the built-in layers (which go up to about 100), so these keys act
+    // on the list while it is shown.
     priority: 1000,
     commands: [
       { bind: "up,k", run: () => selectIndex(index() - 1) },
@@ -162,7 +188,7 @@ export function TreeList(props: {
             {(row) => {
               const isSelected = () => selected()?.node.key === row.node.key
               const marker = () =>
-                hasChildren(row) ? (props.collapsed.has(row.node.key) ? "▸ " : "▾ ") : ""
+                foldable(row) ? (props.collapsed.has(row.node.key) ? "▸ " : "▾ ") : ""
               return (
                 <box
                   flexDirection="row"
