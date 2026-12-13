@@ -71,12 +71,12 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 ▾ › how does the login flow work?
 ├─ › add refresh tokens
 │  › now write tests
-└─ ⑂ try JWT instead · › use jose for signing
-   › check expiry handling        ● here
+└─ ⑂ try JWT instead  › use jose for signing
+   ● check expiry handling
 ```
 
 - Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
-- `⑂ name` marks where a branch starts. `● here` is the session you're in.
+- `⑂ name` marks where a branch starts. A green `●` marks where you are: the last message of the session you're in.
 - A branch that has no messages of its own yet shows as `no messages yet`.
 
 | Key | Action |

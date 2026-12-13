@@ -75,18 +75,22 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const onPath = new Set(currentPath().map((u) => u.id))
     const here = hereKey()
 
+    // The row for where you are starts with a green dot, so it's found by
+    // scanning the left edge like the rest of the tree.
+    const hereDot: Segment = { text: "● ", tone: "here", bold: true }
+
     const toNode = (item: TreeItem): TreeNode => {
-      const hereMeta: Segment[] = [{ text: "● here", tone: "here", bold: true }]
       if (item.kind === "empty") {
         const key = `s:${item.session.id}`
         targets.set(key, { kind: "session", session: item.session })
         return {
           key,
           label: [
+            ...(key === here ? [hereDot] : []),
             { text: `⑂ ${oneLine(item.session.title ?? "Untitled", 40)}`, tone: "branch", bold: true },
             { text: "  no messages yet", tone: "muted" },
           ],
-          meta: key === here ? hereMeta : [{ text: timeAgo(item.session.time.created), tone: "muted" }],
+          meta: [{ text: timeAgo(item.session.time.created), tone: "muted" }],
         }
       }
       const key = `m:${item.owner.id}:${item.message.id}`
@@ -94,9 +98,11 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       // Your path reads bright with an accent marker. Other branches are
       // dimmed so the path stands out without a wall of accent color.
       const path = onPath.has(item.message.id)
+      const isHere = key === here
       return {
         key,
         label: [
+          ...(isHere ? [hereDot] : []),
           // A fork's name is shown where its branch begins.
           ...(item.forkStart
             ? [
@@ -104,10 +110,10 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
                 { text: "  ", tone: "line" } as const,
               ]
             : []),
-          { text: "› ", tone: path ? "accent" : "line" },
+          // The dot replaces the › marker on the row where you are.
+          ...(isHere ? [] : [{ text: "› ", tone: path ? "accent" : "line" } as const]),
           { text: oneLine(item.message.text) || "(attachment only)", tone: path ? "base" : "muted" },
         ],
-        meta: key === here ? hereMeta : undefined,
         children: item.children.map(toNode),
       }
     }
