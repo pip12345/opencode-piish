@@ -6,6 +6,26 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import type { UserMessage } from "./sessions"
 
+/**
+ * Switches from one branch of a conversation to another in the same tab.
+ *
+ * Every fork is its own top-level session, so plain navigation gives each
+ * branch its own tab. Switching branches should feel like moving within one
+ * conversation, so the target takes the current tab's place and the current
+ * tab is closed. Closing a tab does not stop its session.
+ */
+export function switchBranch(context: Context, fromID: string, toID: string): void {
+  const tabs = context.ui.tabs
+  const index = tabs.enabled() ? tabs.list().findIndex((tab) => tab.sessionID === fromID) : -1
+  if (index === -1 || fromID === toID) {
+    context.ui.router.navigate({ type: "session", sessionID: toID })
+    return
+  }
+  tabs.focus(toID)
+  tabs.move(toID, index)
+  tabs.close(fromID)
+}
+
 /** Asks for a new title. Returns true when the session was renamed. */
 export async function renameSession(context: Context, session: SessionInfo): Promise<boolean> {
   const title = await context.ui.dialog.prompt({
@@ -50,6 +70,8 @@ function summaryPrompt(start: string, focus: string | undefined): string {
 }
 
 export type BranchRequest = {
+  /** The session the user is in; the new branch replaces its tab. */
+  readonly fromID: string
   /** The session the branch is made from; the picked message belongs to it. */
   readonly owner: SessionInfo
   /** The fork keeps everything before this message ID, or all history if unset. */
@@ -131,7 +153,7 @@ export async function branch(context: Context, request: BranchRequest): Promise<
     )
   }
 
-  context.ui.router.navigate({ type: "session", sessionID: forkID })
+  switchBranch(context, request.fromID, forkID)
   context.ui.toast.show({ message: `Branched${summary ? " with summary" : ""}.`, variant: "success" })
   return forkID
 }

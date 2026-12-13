@@ -8,7 +8,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { createMemo, createSignal, Match, Switch } from "solid-js"
-import { branch, renameSession } from "./actions"
+import { branch, renameSession, switchBranch } from "./actions"
 import { oneLine, timeAgo, TreeList, type TreeNode } from "./list"
 import {
   loadMessages,
@@ -161,6 +161,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       if (focus === undefined) return
     }
     await branch(context, {
+      fromID: props.sessionID,
       owner,
       before,
       summary: choice === "plain" || !start ? undefined : { sessionID: props.sessionID, start, focus: focus || undefined },
@@ -173,7 +174,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
   // its own key, so the two can't be confused.
   const open = (node: TreeNode) => {
     const target = model().targets.get(node.key)
-    if (target) context.ui.router.navigate({ type: "session", sessionID: sessionOf(target).id })
+    if (target) switchBranch(context, props.sessionID, sessionOf(target).id)
   }
 
   const status = (node: TreeNode | undefined) => {
