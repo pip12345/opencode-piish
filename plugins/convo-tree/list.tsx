@@ -8,13 +8,22 @@ import { usePlugin } from "@opencode/plugin/tui"
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
-export type Tone = "base" | "muted" | "accent"
+/**
+ * Colors by role, mapped to the active theme in `toneColor`:
+ * - `line`: tree connectors and separators, which should recede.
+ * - `accent`: titles, keys, fold markers and the current path.
+ * - `branch`: branch (fork) names.
+ * - `here`: the current session.
+ */
+export type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here"
+
+/** A run of text in one color. Rows and titles are lists of these. */
+export type Segment = { readonly text: string; readonly tone?: Tone; readonly bold?: boolean }
 
 export type TreeNode = {
   readonly key: string
-  readonly label: string
-  readonly meta?: string
-  readonly tone?: Tone
+  readonly label: readonly Segment[]
+  readonly meta?: readonly Segment[]
   readonly children?: readonly TreeNode[]
 }
 
@@ -67,8 +76,9 @@ function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boole
 }
 
 export function TreeList(props: {
-  readonly title: string
-  readonly hints: string
+  readonly title: readonly Segment[]
+  /** Key and what it does, shown in the bottom line. */
+  readonly hints: readonly (readonly [key: string, action: string])[]
   readonly roots: readonly TreeNode[]
   /** Pi-style layout: an only child continues its parent's line. See flatten. */
   readonly linear?: boolean
@@ -166,13 +176,44 @@ export function TreeList(props: {
     ],
   }))
 
-  const toneColor = (tone: Tone | undefined) =>
-    tone === "muted" ? theme.text.muted : tone === "accent" ? theme.text.action.primary.base : theme.text.base
+  // Many themes keep text colors neutral (the default theme's primary action
+  // text is plain white), so the colored roles use the feedback and
+  // categorical palettes, which every theme defines.
+  const toneColor = (tone: Tone | undefined) => {
+    switch (tone) {
+      case "muted":
+        return theme.text.muted
+      case "line":
+        return theme.border.base
+      case "accent":
+        return theme.text.feedback.info.base
+      case "branch":
+        return theme.categorical[1][400]
+      case "here":
+        return theme.text.feedback.success.base
+      default:
+        return theme.text.base
+    }
+  }
+
+  /** Segments in their own colors, or all in `override` (used on the selected row). */
+  const Segments = (p: { readonly segments: readonly Segment[]; readonly override?: () => unknown }) => (
+    <For each={p.segments}>
+      {(segment) => {
+        const fg = () => p.override?.() ?? toneColor(segment.tone)
+        return segment.bold ? (
+          <b style={{ fg: fg() as never }}>{segment.text}</b>
+        ) : (
+          <span style={{ fg: fg() as never }}>{segment.text}</span>
+        )
+      }}
+    </For>
+  )
 
   return (
     <box flexDirection="column" width="100%" height="100%" paddingLeft={2} paddingRight={2} paddingTop={1}>
       <text wrapMode="none">
-        <span style={{ fg: theme.text.base }}>{props.title}</span>
+        <Segments segments={props.title} />
       </text>
       <box height={1} />
       <box flexDirection="column" flexGrow={1} minHeight={0}>
@@ -187,8 +228,13 @@ export function TreeList(props: {
           <For each={visible()}>
             {(row) => {
               const isSelected = () => selected()?.node.key === row.node.key
-              const marker = () =>
-                foldable(row) ? (props.collapsed.has(row.node.key) ? "▸ " : "▾ ") : ""
+              // On the selected row everything uses the highlight's text color
+              // so it stays readable on the highlight background.
+              const override = () => (isSelected() ? theme.text.action.primary.focused : undefined)
+              const marker = (): Segment[] =>
+                foldable(row)
+                  ? [{ text: props.collapsed.has(row.node.key) ? "▸ " : "▾ ", tone: "accent" }]
+                  : []
               return (
                 <box
                   flexDirection="row"
@@ -197,23 +243,15 @@ export function TreeList(props: {
                   backgroundColor={isSelected() ? theme.background.action.primary.focused : undefined}
                 >
                   <text wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}>
-                    <span style={{ fg: theme.text.muted }}>{row.prefix}</span>
-                    <span
-                      style={{
-                        fg: isSelected() ? theme.text.action.primary.focused : toneColor(row.node.tone),
-                      }}
-                    >
-                      {marker() + row.node.label}
-                    </span>
+                    <Segments segments={[{ text: row.prefix, tone: "line" }]} override={override} />
+                    <Segments segments={[...marker(), ...row.node.label]} override={override} />
                   </text>
                   <Show when={row.node.meta}>
-                    <text wrapMode="none" flexShrink={0}>
-                      <span
-                        style={{ fg: isSelected() ? theme.text.action.primary.focused : theme.text.muted }}
-                      >
-                        {row.node.meta}
-                      </span>
-                    </text>
+                    {(meta: () => readonly Segment[]) => (
+                      <text wrapMode="none" flexShrink={0}>
+                        <Segments segments={meta()} override={override} />
+                      </text>
+                    )}
                   </Show>
                 </box>
               )
@@ -226,7 +264,13 @@ export function TreeList(props: {
         <span style={{ fg: theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
       </text>
       <text wrapMode="none">
-        <span style={{ fg: theme.text.muted }}>{props.hints}</span>
+        <Segments
+          segments={props.hints.flatMap(([key, action], i): Segment[] => [
+            ...(i > 0 ? [{ text: "  ·  ", tone: "line" as const }] : []),
+            { text: key, tone: "accent" },
+            { text: ` ${action}`, tone: "muted" },
+          ])}
+        />
       </text>
     </box>
   )

@@ -97,19 +97,22 @@ export function ResumeView(props: { readonly back: Destination }) {
         const project = projects.get(projectID)
         return {
           key: `p:${projectID}`,
-          label: projectName(project, projectID),
-          meta: project ? context.ui.format.path(project.canonical) : undefined,
-          tone: "accent" as const,
+          label: [
+            { text: projectName(project, projectID), tone: "accent", bold: true },
+            { text: `  ${families.length}`, tone: "muted" },
+          ],
+          meta: project ? [{ text: context.ui.format.path(project.canonical), tone: "muted" }] : undefined,
           children: families
             .sort((a, b) => b.lastActive - a.lastActive)
-            .map((family) => {
+            .map((family): TreeNode => {
               const forks = family.members.length - 1
               return {
                 key: `c:${family.root.id}`,
-                label: oneLine(family.root.title ?? "Untitled"),
-                meta: [forks ? `${forks} fork${forks === 1 ? "" : "s"}` : "", timeAgo(family.lastActive)]
-                  .filter(Boolean)
-                  .join(" · "),
+                label: [{ text: oneLine(family.root.title ?? "Untitled"), tone: "base" }],
+                meta: [
+                  ...(forks ? [{ text: `⑂ ${forks}`, tone: "branch", bold: true } as const, { text: "  " }] : []),
+                  { text: timeAgo(family.lastActive), tone: "muted" },
+                ],
               }
             }),
         }
@@ -149,8 +152,20 @@ export function ResumeView(props: { readonly back: Destination }) {
       </Match>
       <Match when={loaded()}>
         <TreeList
-          title={filter() ? `Resume · filter: ${filter()}` : "Resume"}
-          hints="↑↓ move · ←→ fold · enter open · r rename · / filter · esc back"
+          title={[
+            { text: "Resume", tone: "accent", bold: true },
+            ...(filter()
+              ? [{ text: "  filter: ", tone: "muted" } as const, { text: filter(), tone: "accent" } as const]
+              : []),
+          ]}
+          hints={[
+            ["↑↓", "move"],
+            ["←→", "fold"],
+            ["enter", "open"],
+            ["r", "rename"],
+            ["/", "filter"],
+            ["esc", filter() ? "clear filter" : "back"],
+          ]}
           roots={roots()}
           collapsed={effectiveCollapsed()}
           onCollapsedChange={setCollapsed}

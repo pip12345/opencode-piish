@@ -9,7 +9,7 @@ import type { Destination } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { createMemo, createSignal, Match, Switch } from "solid-js"
 import { branch, renameSession, switchBranch } from "./actions"
-import { oneLine, timeAgo, TreeList, type TreeNode } from "./list"
+import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import {
   loadMessages,
   loadSessions,
@@ -76,25 +76,38 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const here = hereKey()
 
     const toNode = (item: TreeItem): TreeNode => {
+      const hereMeta: Segment[] = [{ text: "● here", tone: "here", bold: true }]
       if (item.kind === "empty") {
         const key = `s:${item.session.id}`
         targets.set(key, { kind: "session", session: item.session })
         return {
           key,
-          label: `⑂ ${oneLine(item.session.title ?? "Untitled", 40)} · (no messages yet)`,
-          meta: key === here ? "● here" : timeAgo(item.session.time.created),
-          tone: key === here ? "accent" : "muted",
+          label: [
+            { text: `⑂ ${oneLine(item.session.title ?? "Untitled", 40)}`, tone: "branch", bold: true },
+            { text: "  no messages yet", tone: "muted" },
+          ],
+          meta: key === here ? hereMeta : [{ text: timeAgo(item.session.time.created), tone: "muted" }],
         }
       }
       const key = `m:${item.owner.id}:${item.message.id}`
       targets.set(key, { kind: "message", owner: item.owner, message: item.message })
-      // A fork's name is shown where its branch begins.
-      const fork = item.forkStart ? `⑂ ${oneLine(item.owner.title ?? "Untitled", 30)} · ` : ""
+      // Your path reads bright with an accent marker. Other branches are
+      // dimmed so the path stands out without a wall of accent color.
+      const path = onPath.has(item.message.id)
       return {
         key,
-        label: `${fork}› ${oneLine(item.message.text) || "(attachment only)"}`,
-        meta: key === here ? "● here" : undefined,
-        tone: onPath.has(item.message.id) ? "accent" : "muted",
+        label: [
+          // A fork's name is shown where its branch begins.
+          ...(item.forkStart
+            ? [
+                { text: `⑂ ${oneLine(item.owner.title ?? "Untitled", 30)}`, tone: "branch", bold: true } as const,
+                { text: "  ", tone: "line" } as const,
+              ]
+            : []),
+          { text: "› ", tone: path ? "accent" : "line" },
+          { text: oneLine(item.message.text) || "(attachment only)", tone: path ? "base" : "muted" },
+        ],
+        meta: key === here ? hereMeta : undefined,
         children: item.children.map(toNode),
       }
     }
@@ -202,8 +215,19 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       </Match>
       <Match when={loaded()}>
         <TreeList
-          title={`Tree · ${oneLine(loaded()?.root.title ?? "Untitled", 80)}`}
-          hints="↑↓ move · ←→ fold · enter go to · b branch · r rename · esc back   (highlighted = your path, ⑂ = branch start)"
+          title={[
+            { text: "Tree", tone: "accent", bold: true },
+            { text: "  ", tone: "line" },
+            { text: oneLine(loaded()?.root.title ?? "Untitled", 80), tone: "base" },
+          ]}
+          hints={[
+            ["↑↓", "move"],
+            ["←→", "fold"],
+            ["enter", "go to"],
+            ["b", "branch"],
+            ["r", "rename"],
+            ["esc", "back"],
+          ]}
           roots={model().roots}
           linear
           collapsed={collapsed()}
