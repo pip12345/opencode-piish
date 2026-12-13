@@ -1,0 +1,8 @@
+{
+  "name": "esc-interrupt",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.tsx"
+  }
+}
