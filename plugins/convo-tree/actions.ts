@@ -4,7 +4,6 @@
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
-import { oneLine } from "./list"
 import type { UserMessage } from "./sessions"
 
 /** Asks for a new title. Returns true when the session was renamed. */
@@ -53,8 +52,8 @@ function summaryPrompt(start: string, focus: string | undefined): string {
 export type BranchRequest = {
   /** The session the branch is made from; the picked message belongs to it. */
   readonly owner: SessionInfo
-  /** The fork keeps everything before this message. */
-  readonly message: UserMessage
+  /** The fork keeps everything before this message ID, or all history if unset. */
+  readonly before: string | undefined
   /** Summarize the current session from this message onward, if set. */
   readonly summary?: {
     readonly sessionID: string
@@ -64,7 +63,7 @@ export type BranchRequest = {
 }
 
 /**
- * Forks `owner` right before `message`. With a summary, the summary is
+ * Forks `owner`, keeping history up to `before`. With a summary, the summary is
  * generated first, because it is the slow step most likely to fail, and is
  * then queued in the fork without starting it. The model reads it with the
  * next prompt sent in the fork. Returns the fork's ID.
@@ -91,7 +90,9 @@ export async function branch(context: Context, request: BranchRequest): Promise<
 
   let forkID: string
   try {
-    const fork = await context.client.session.fork({ sessionID: request.owner.id, before: request.message.id })
+    const fork = await context.client.session.fork(
+      request.before ? { sessionID: request.owner.id, before: request.before } : { sessionID: request.owner.id },
+    )
     forkID = fork.id
   } catch (error) {
     context.ui.toast.show({ title: "Branch failed", message: errorMessage(error), variant: "error" })
@@ -131,15 +132,7 @@ export async function branch(context: Context, request: BranchRequest): Promise<
   }
 
   context.ui.router.navigate({ type: "session", sessionID: forkID })
-  // Plugins cannot fill the prompt box, so the picked message goes to the
-  // clipboard to make editing and resending it easy.
-  const copied = context.renderer.copyToClipboardOSC52(request.message.text)
-  context.ui.toast.show({
-    message: copied
-      ? `Branched${summary ? " with summary" : ""}. Original message copied: "${oneLine(request.message.text, 60)}"`
-      : `Branched${summary ? " with summary" : ""}.`,
-    variant: "success",
-  })
+  context.ui.toast.show({ message: `Branched${summary ? " with summary" : ""}.`, variant: "success" })
   return forkID
 }
 

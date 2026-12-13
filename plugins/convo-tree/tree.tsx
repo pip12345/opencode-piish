@@ -125,19 +125,29 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
   const openBranchDialog = async (owner: SessionInfo, message: UserMessage) => {
     const value = loaded()
     if (!value) return
+    // Branching after a message keeps that message and its whole reply. The
+    // fork API copies history before a given message, so the fork is cut at
+    // the owner's next user message, or copies everything when there is none.
+    const users = value.members.get(owner.id)?.users ?? []
+    const before = users[users.findIndex((u) => u.id === message.id) + 1]?.id
+
     // The summary covers the current session's path from where it stops
     // sharing history with the new branch.
     const current = currentPath()
-    const kept = pathTo(owner.id, value.members, message.id)
+    const kept = pathTo(owner.id, value.members, before)
     let shared = 0
     while (shared < current.length && shared < kept.length && current[shared].id === kept[shared].id) shared++
     const start = current[shared]
 
     type Choice = "plain" | "summary" | "focus"
     const choice = await context.ui.dialog.select<Choice>({
-      title: `Branch before: ${oneLine(message.text, 50)}`,
+      title: `Branch after: ${oneLine(message.text, 50)}`,
       options: [
-        { title: "Branch here", value: "plain", description: "New fork that keeps everything before this message." },
+        {
+          title: "Branch here",
+          value: "plain",
+          description: "New fork that keeps this message, its reply and everything before it.",
+        },
         ...(start
           ? [
               {
@@ -162,7 +172,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     }
     await branch(context, {
       owner,
-      message,
+      before,
       summary: choice === "plain" || !start ? undefined : { sessionID: props.sessionID, start, focus: focus || undefined },
     })
   }
@@ -185,7 +195,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     if (target.kind === "session") {
       return `${session.fork ? "Branch" : "Conversation"} ${name}${here ? " (you are here)" : ""} · enter: open it`
     }
-    return `Your message in ${name} · enter: ${here ? "stay in this session" : "open that session"} · b: branch off before this message`
+    return `Your message in ${name} · enter: ${here ? "stay in this session" : "open that session"} · b: branch off after this message`
   }
 
   return (
@@ -216,7 +226,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
               run: () => {
                 const target = selected ? model().targets.get(selected.key) : undefined
                 if (target?.kind === "message") void openBranchDialog(target.owner, target.message)
-                else context.ui.toast.show({ message: "Select one of your messages (›) to branch before it." })
+                else context.ui.toast.show({ message: "Select one of your messages (›) to branch after it." })
               },
             },
             {
