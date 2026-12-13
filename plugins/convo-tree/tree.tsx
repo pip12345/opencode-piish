@@ -11,6 +11,7 @@ import { branch, renameSession } from "./actions"
 import { oneLine, timeAgo, TreeList, type TreeNode } from "./list"
 import {
   forkAnchor,
+  loadMessages,
   loadSessions,
   memberMessages,
   pathTo,
@@ -41,8 +42,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       const members = new Map<string, MemberMessages>()
       await Promise.all(
         family.map(async (session) => {
-          await context.data.session.message.sync(session.id)
-          members.set(session.id, memberMessages(session, context.data.session.message.list(session.id)))
+          members.set(session.id, memberMessages(session, await loadMessages(context.client, session.id)))
         }),
       )
       setState({ root, members })
@@ -167,11 +167,25 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     })
   }
 
+  const sessionOf = (target: Target) => (target.kind === "session" ? target.session : target.owner)
+
+  // Enter always goes somewhere and never changes anything. Branching has
+  // its own key, so the two can't be confused.
   const open = (node: TreeNode) => {
     const target = model().targets.get(node.key)
-    if (!target) return
-    if (target.kind === "session") context.ui.router.navigate({ type: "session", sessionID: target.session.id })
-    else void openBranchDialog(target.owner, target.message)
+    if (target) context.ui.router.navigate({ type: "session", sessionID: sessionOf(target).id })
+  }
+
+  const status = (node: TreeNode | undefined) => {
+    const target = node ? model().targets.get(node.key) : undefined
+    if (!target) return ""
+    const session = sessionOf(target)
+    const name = `"${oneLine(session.title ?? "Untitled", 40)}"`
+    const here = session.id === props.sessionID
+    if (target.kind === "session") {
+      return `${session.fork ? "Branch" : "Conversation"} ${name}${here ? " (you are here)" : ""} · enter: open it`
+    }
+    return `Your message in ${name} · enter: ${here ? "stay in this session" : "open that session"} · b: branch off before this message`
   }
 
   return (
@@ -188,14 +202,23 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       <Match when={loaded()}>
         <TreeList
           title={`Tree · ${oneLine(loaded()?.root.title ?? "Untitled", 80)}`}
-          hints="↑↓/jk move · ←→/hl fold · enter open session / branch from message · r rename · esc back"
+          hints="↑↓ move · ←→ fold · enter go to · b branch · r rename · esc back   (⑂ = branch, › = your message)"
           roots={model().roots}
           collapsed={collapsed()}
           onCollapsedChange={setCollapsed}
           initialKey={initialKey()}
           onOpen={open}
           onBack={() => context.ui.router.navigate(props.back)}
+          status={status}
           commands={(selected) => [
+            {
+              bind: "b",
+              run: () => {
+                const target = selected ? model().targets.get(selected.key) : undefined
+                if (target?.kind === "message") void openBranchDialog(target.owner, target.message)
+                else context.ui.toast.show({ message: "Select one of your messages (›) to branch before it." })
+              },
+            },
             {
               bind: "r",
               run: async () => {

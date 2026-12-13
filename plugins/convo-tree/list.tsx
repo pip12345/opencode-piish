@@ -24,8 +24,8 @@ type Row = {
   readonly parent: string | undefined
 }
 
-/** Lines used by the title, the blank line under it and the hint line. */
-const CHROME_LINES = 4
+/** Lines used by the title, the blank line under it, the status and hint lines. */
+const CHROME_LINES = 6
 
 function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boolean): Row[] {
   const rows: Row[] = []
@@ -53,6 +53,8 @@ export function TreeList(props: {
   readonly initialKey?: string
   readonly onOpen: (node: TreeNode) => void
   readonly onBack: () => void
+  /** Explains the selected row and what the keys do with it. */
+  readonly status?: (selected: TreeNode | undefined) => string
   /** Extra commands; each receives the selected node. */
   readonly commands?: (selected: TreeNode | undefined) => KeymapCommand[]
 }) {
@@ -113,7 +115,9 @@ export function TreeList(props: {
   }
 
   context.keymap.layer(() => ({
-    priority: 100,
+    // Built-in layers use priorities up to about 100, and one of them binds
+    // Esc to interrupting the session. This view must win so Esc goes back.
+    priority: 1000,
     commands: [
       { bind: "up,k", run: () => selectIndex(index() - 1) },
       { bind: "down,j", run: () => selectIndex(index() + 1) },
@@ -191,6 +195,10 @@ export function TreeList(props: {
           </For>
         </Show>
       </box>
+      <box height={1} />
+      <text wrapMode="none">
+        <span style={{ fg: theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
+      </text>
       <text wrapMode="none">
         <span style={{ fg: theme.text.muted }}>{props.hints}</span>
       </text>

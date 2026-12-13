@@ -150,12 +150,19 @@ export function ResumeView(props: { readonly back: Destination }) {
       <Match when={loaded()}>
         <TreeList
           title={filter() ? `Resume · filter: ${filter()}` : "Resume"}
-          hints="↑↓/jk move · ←→/hl fold · enter open · r rename · / filter · esc back"
+          hints="↑↓ move · ←→ fold · enter open · r rename · / filter · esc back"
           roots={roots()}
           collapsed={effectiveCollapsed()}
           onCollapsedChange={setCollapsed}
           onOpen={open}
           onBack={back}
+          status={(selected) => {
+            if (!selected) return ""
+            const family = familiesByKey().get(selected.key)
+            if (!family) return "Project · enter: fold or unfold"
+            if (family.latest.id === family.root.id) return "Conversation · enter: open it"
+            return `Conversation · enter: open where you left off, "${oneLine(family.latest.title ?? "Untitled", 50)}"`
+          }}
           commands={(selected) => [
             {
               bind: "/",

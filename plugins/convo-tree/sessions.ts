@@ -8,10 +8,11 @@
  * A "family" is one conversation: a session that is not a fork, plus every
  * fork reachable from it through `fork.sessionID`.
  *
- * A fork's message list starts with copies of the source session's history,
- * followed by a synthetic message with ID `msg_fork_notice_<forkID>`. Messages
- * after that notice are the fork's own. Copies get new IDs, so the notice is
- * the only reliable marker of where a fork's own messages begin.
+ * A fork's message list starts with copies of the source session's history.
+ * Copies get new IDs but keep their original creation time, so a session's
+ * own messages are the ones created after the session itself. (Forks also get
+ * a `msg_fork_notice_<forkID>` message, but only once they first run, so a
+ * fork nobody has used yet has no notice.)
  */
 import type { OpenCodeClient, Project, SessionInfo, SessionMessageInfo } from "@opencode/client"
 
@@ -46,6 +47,19 @@ export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[
     cursor = next
   }
   return sessions
+}
+
+/**
+ * A session's full message history, oldest first.
+ *
+ * Other sources fall short: the TUI's message cache holds only recent
+ * messages, `session.context` drops what compaction replaced, and the plugin
+ * client has no paged message list. Export returns everything, including
+ * tool output, so it is heavier but complete.
+ */
+export async function loadMessages(client: OpenCodeClient, sessionID: string): Promise<readonly SessionMessageInfo[]> {
+  const exported = await client.experimental.session.export({ sessionID })
+  return exported.messages as readonly SessionMessageInfo[]
 }
 
 export async function loadProjects(client: OpenCodeClient): Promise<Project[]> {
@@ -106,13 +120,12 @@ export type MemberMessages = {
   readonly all: readonly SessionMessageInfo[]
   /** Index in `all` of each message, for locating fork boundaries. */
   readonly position: ReadonlyMap<string, number>
-  /** The session's own user messages, after any fork notice. */
+  /** The session's own user messages, not the copied ones. */
   readonly users: readonly UserMessage[]
 }
 
 export function memberMessages(session: SessionInfo, all: readonly SessionMessageInfo[]): MemberMessages {
-  const notice = all.findIndex((m) => m.id === `msg_fork_notice_${session.id}`)
-  const own = notice === -1 ? all : all.slice(notice + 1)
+  const own = all.filter((m) => m.time.created >= session.time.created)
   const users = own.flatMap((m) =>
     m.type === "user" ? [{ id: m.id, text: (m as { text?: string }).text ?? "", sessionID: session.id }] : [],
   )

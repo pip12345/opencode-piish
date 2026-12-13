@@ -115,6 +115,21 @@ export async function branch(context: Context, request: BranchRequest): Promise<
     }
   }
 
+  // Every fork is titled "<source title> (fork #n)" by default, which says
+  // nothing about what the branch is for, so offer to name it right away.
+  const name = (
+    await context.ui.dialog.prompt({
+      title: "Name this branch",
+      description: "Leave empty to keep the default title.",
+      placeholder: "e.g. try JWT instead",
+    })
+  )?.trim()
+  if (name) {
+    await context.client.session.update({ sessionID: forkID, title: name }).catch((error) =>
+      context.ui.toast.show({ title: "Naming failed", message: errorMessage(error), variant: "error" }),
+    )
+  }
+
   context.ui.router.navigate({ type: "session", sessionID: forkID })
   // Plugins cannot fill the prompt box, so the picked message goes to the
   // clipboard to make editing and resending it easy.

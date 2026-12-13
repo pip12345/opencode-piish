@@ -24,12 +24,18 @@ export default Plugin.define({
 
     // Esc returns to where the view was opened from. Opening one view from
     // the other keeps the original origin, so Esc never bounces between them.
+    //
+    // The route is copied field by field: `router.current()` returns a live
+    // object that changes to the new route once we navigate, so keeping a
+    // reference would make Esc "go back" to the view itself.
     const origin = (): Destination => {
       const route: Route = router.current()
-      if (route.type === "plugin" && (route.name === RESUME || route.name === TREE)) {
+      if (route.type === "session") return { type: "session", sessionID: route.sessionID }
+      if (route.type === "home") return { type: "home" }
+      if (route.name === RESUME || route.name === TREE) {
         return (route.data?.back as Destination | undefined) ?? { type: "home" }
       }
-      return route
+      return { type: "plugin", id: route.id, name: route.name, data: route.data ? { ...route.data } : undefined }
     }
 
     const stopResume = router.register({
