@@ -15,7 +15,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 
 export default Plugin.define({
-  id: "pip.esc-interrupt",
+  id: "piish.esc-interrupt",
   setup(context) {
     const inProgress = (sessionID: string) =>
       context.data.session.status(sessionID) === "running" ||

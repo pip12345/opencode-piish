@@ -7,7 +7,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { FOCUS_KEY } from "./shared"
 
 export default Plugin.define({
-  id: "pip.handoff.tui",
+  id: "piish.handoff.tui",
   setup(context) {
     const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 

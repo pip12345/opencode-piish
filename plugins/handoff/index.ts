@@ -9,7 +9,7 @@ import { Plugin } from "@opencode/plugin"
 import { FOCUS_KEY } from "./shared"
 
 export default Plugin.define({
-  id: "pip.handoff",
+  id: "piish.handoff",
   async setup(ctx) {
     await ctx.session.hook("compaction", async (event) => {
       const session = await ctx.session.get({ sessionID: event.sessionID })

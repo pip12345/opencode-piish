@@ -18,7 +18,7 @@ const RESUME = "resume"
 const TREE = "tree"
 
 export default Plugin.define({
-  id: "pip.convo-tree",
+  id: "piish.convo-tree",
   setup(context) {
     const router = context.ui.router
 

@@ -12,7 +12,7 @@
  * and the context bar still works.
  */
 import { Plugin } from "@opencode/plugin/tui"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 
 const BAR_WIDTH = 10
 const BAR_FILLED = "━"
@@ -120,7 +120,7 @@ function latestStep(messages: Message[], revertID: string | undefined): Message 
 }
 
 export default Plugin.define({
-  id: "pip.ctx-bar",
+  id: "piish.ctx-bar",
   setup(context) {
     const theme = context.theme
     const accent = () => theme.text.action.primary.base
@@ -267,7 +267,7 @@ export default Plugin.define({
         return (
           <box flexDirection="row" flexGrow={1000} flexShrink={1} minWidth={0} justifyContent="space-between" gap={2}>
             <Show when={ctx()}>
-              {(value) => (
+              {(value: () => NonNullable<ReturnType<typeof ctx>>) => (
                 <text wrapMode="none" flexShrink={0}>
                   <span style={{ fg: muted() }}>ctx </span>
                   <Bar percent={value().percent} warnAt={70} errorAt={90} />
@@ -278,7 +278,7 @@ export default Plugin.define({
               )}
             </Show>
             <Show when={quota()}>
-              {(value) => (
+              {(value: () => NonNullable<ReturnType<typeof quota>>) => (
                 <text wrapMode="none" flexShrink={1} minWidth={0}>
                   <span style={{ fg: accent() }}>{value().name}</span>
                   <Show

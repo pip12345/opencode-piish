@@ -1,0 +1,155 @@
+# opencode-piish
+
+Pi-flavored plugins for [OpenCode](https://opencode.ai) V2. They bring a few things over from the [pi coding agent](https://pi.dev) that OpenCode doesn't do the same way: a conversation tree with branch summaries, a pi-style `/resume`, focused compaction, a context/quota footer, and an Esc key that interrupts without taking your message back.
+
+Each plugin is independent. Install the ones you want.
+
+| Plugin | Adds |
+| --- | --- |
+| [convo-tree](#convo-tree) | `/resume` and `/tree`: browse conversations by project, see a conversation's branches as a tree, and branch off with a summary of where you were |
+| [handoff](#handoff) | `/handoff <instructions>`: compact the session with the summary focused on what comes next |
+| [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
+| [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
+
+## Requirements
+
+- OpenCode V2. Developed and tested against 2.5.1.
+- For the quota part of ctx-bar: the [`@slkiser/opencode-quota`](https://www.npmjs.com/package/@slkiser/opencode-quota) plugin. Without it, ctx-bar shows only the context bar.
+
+## Install
+
+Clone the repo anywhere:
+
+```sh
+git clone https://github.com/<you>/opencode-piish.git ~/opencode-piish
+```
+
+Then tell OpenCode where the plugins are. Plugins that only change the terminal UI go in `~/.config/opencode/cli.json`:
+
+```jsonc
+{
+  "plugins": [
+    "/home/you/opencode-piish/plugins/convo-tree",
+    "/home/you/opencode-piish/plugins/esc-interrupt",
+    "/home/you/opencode-piish/plugins/ctx-bar"
+  ]
+}
+```
+
+handoff also runs code in the OpenCode server, so it goes in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads its TUI part automatically:
+
+```jsonc
+{
+  "plugins": ["/home/you/opencode-piish/plugins/handoff"]
+}
+```
+
+Use absolute paths, and keep any entries you already have in those lists. OpenCode picks up config changes on its own. Run `/reload` if a command doesn't show up.
+
+## convo-tree
+
+In OpenCode, every fork of a conversation is a separate session, and `/sessions` lists them all side by side with titles like `My conversation (fork #1)`. convo-tree puts them back together using the fork links OpenCode already stores, so it keeps no data of its own.
+
+### `/resume`
+
+Every conversation, grouped by project. Your current project comes first and starts expanded. Forks are folded into the conversation they came from, and the fork count is shown next to it. Enter opens whichever session of that conversation you used last.
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` / `j` `k` | Move |
+| `←` `→` / `h` `l` | Fold or unfold a project |
+| `Enter` | Open the conversation where you left off |
+| `r` | Rename |
+| `/` | Filter by title |
+| `Esc` / `q` | Clear the filter, or go back |
+
+### `/tree`
+
+The current conversation and all of its branches, drawn like pi's `/tree`: a stretch of conversation without branches is one straight column, and the tree only splits where a branch was made. Rows are your messages.
+
+```
+▾ › how does the login flow work?
+├─ › add refresh tokens
+│  › now write tests
+└─ ⑂ try JWT instead · › use jose for signing
+   › check expiry handling        ● here
+```
+
+- Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
+- `⑂ name` marks where a branch starts. `● here` is the session you're in.
+- A branch that has no messages of its own yet shows as `no messages yet`.
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` / `j` `k` | Move |
+| `←` `→` / `h` `l` | Fold or unfold at a branch point. `←` elsewhere jumps up to the branch point |
+| `Enter` | Go to the session that message belongs to |
+| `b` | Branch after this message |
+| `r` | Rename the session |
+| `Esc` / `q` | Go back |
+
+Switching to another branch reuses the current tab instead of opening a new one. Only the tab of the session you leave is closed. The session itself is untouched.
+
+### Branching with a summary
+
+`b` on a message creates a new branch that keeps that message, its reply, and everything before it. You choose how:
+
+1. **Branch here**: just the branch.
+2. **Branch here with summary**: the model summarizes the part of your current branch you're leaving behind (goal, decisions and findings, relevant files and commands, open questions). The summary is queued in the new branch and reaches the model together with your next prompt. It is labeled "Branch summary" in the transcript.
+3. **Branch with summary, custom focus**: the same, plus your own instructions for what the summary should keep.
+
+You're then asked to name the branch, so it doesn't stay `(fork #1)`.
+
+The summary is written by the session's model, and its token cost counts toward the session you branch from.
+
+## handoff
+
+OpenCode's `/compact` takes no instructions. `/handoff` does:
+
+```
+/handoff next: write tests for the auth flow, ignore the CSS work
+```
+
+The session compacts, and the summary is shaped around your instructions. They become its goal and next step, and things unrelated to them are cut. Run `/handoff` on its own to type the instructions in a dialog instead.
+
+How it works: the TUI part stores the instructions on the session (session metadata is never sent to the model) and requests a compaction. The server part's compaction hook adds them to the summary request and then removes them, so later compactions, manual or automatic, work as usual. If the compaction fails, for example with "Nothing to compact yet", the instructions are removed as well.
+
+## esc-interrupt
+
+In a session, OpenCode's Esc needs two presses: the first only arms it. Its interrupt also puts your message back in the prompt box, replacing anything you had typed there, so it looks as if the message was taken back. It wasn't. The message stays in the session history.
+
+With esc-interrupt, one press of Esc stops the reply. Your message stays in the transcript, and the prompt box is left alone. When nothing is running, Esc falls through to OpenCode's own handling, so closing dialogs and menus works as before.
+
+## ctx-bar
+
+Pi-style bars in the prompt footer:
+
+```
+ctx ━━━━━━━─── 184k/272k   anthropic 5h ━━━━────── 42% ↻ 2h10m   7d ━─────── 7% ↻ 5d
+```
+
+- **ctx**: tokens in the current context window, out of the selected model's limit. It counts the same way as OpenCode's own footer.
+- **Quota**: usage windows for the provider of the current model, with time until reset. This part needs `@slkiser/opencode-quota`, which does the fetching. ctx-bar only reads its latest snapshot.
+
+## Development
+
+```sh
+npm install
+npm run typecheck
+```
+
+`npm install` only fetches type definitions and TypeScript. The plugins themselves have no dependencies: OpenCode provides `@opencode/plugin`, Solid, and OpenTUI at runtime.
+
+```
+plugins/
+  convo-tree/      /resume and /tree
+  ctx-bar/         footer bars
+  esc-interrupt/   one-press Esc
+  handoff/         /handoff (index.ts is the server part, tui.tsx the TUI part)
+```
+
+Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and, for handoff, `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step.
+
+## License
+
+[MIT](LICENSE)
