@@ -24,15 +24,21 @@ Clone the repo anywhere:
 git clone https://github.com/<you>/opencode-piish.git ~/opencode-piish
 ```
 
-Then tell OpenCode where the plugins are. Plugins that only change the terminal UI go in `~/.config/opencode/cli.json`:
+Copy the plugins into your OpenCode config folder (`~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`):
+
+```sh
+cd ~/opencode-piish
+scripts/install.sh                 # all plugins
+scripts/install.sh convo-tree      # or only the ones you name
+```
+
+Run it again after pulling updates. It swaps each plugin folder in one step, so a running OpenCode never picks up a half-copied plugin.
+
+Then tell OpenCode about them. Paths are relative to the config folder. Plugins that only change the terminal UI go in `~/.config/opencode/cli.json`:
 
 ```jsonc
 {
-  "plugins": [
-    "/home/you/opencode-piish/plugins/convo-tree",
-    "/home/you/opencode-piish/plugins/esc-interrupt",
-    "/home/you/opencode-piish/plugins/ctx-bar"
-  ]
+  "plugins": ["./convo-tree", "./esc-interrupt", "./ctx-bar"]
 }
 ```
 
@@ -40,11 +46,11 @@ handoff also runs code in the OpenCode server, so it goes in `~/.config/opencode
 
 ```jsonc
 {
-  "plugins": ["/home/you/opencode-piish/plugins/handoff"]
+  "plugins": ["./handoff"]
 }
 ```
 
-Use absolute paths, and keep any entries you already have in those lists. OpenCode picks up config changes on its own. Run `/reload` if a command doesn't show up.
+Keep any entries you already have in those lists. OpenCode picks up config changes on its own. If a command doesn't show up, or a plugin acts like an older version after an update, restart OpenCode.
 
 ## convo-tree
 
@@ -78,14 +84,19 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 - Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
 - `⑂` marks where a branch starts, followed by its name unless the name is just its first message. A green `●` marks where you are.
 - A fork made outside convo-tree that has no messages of its own yet shows as `no messages yet`.
+- `◇ compacted` marks where a session was compacted. From there on, the model only sees a summary of what came before.
+- `[label]` shows a label you put on a message.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` / `j` `k` | Move |
 | `←` `→` / `h` `l` | Fold or unfold at a branch point. `←` elsewhere jumps up to the branch point |
 | `Enter` | Go to that point of the conversation |
+| `/` | Search message text and labels, and jump to the first match |
+| `n` / `N` | Next / previous match |
+| `L` | Label the message, or edit or remove its label |
 | `r` | Rename the session |
-| `Esc` / `q` | Go back |
+| `Esc` / `q` | Clear the search, or go back |
 
 ### Moving around and branching
 
@@ -103,7 +114,9 @@ When the move leaves part of your current path behind, you're asked what to do w
 
 The summary is written by the session's model, and its token cost counts toward the session you leave.
 
-Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries a "pending" mark in its session metadata and the conversation's own title until its first message, and convo-tree leaves it out of `/tree` and `/resume`. OpenCode's own `/sessions` list does show it while you're there. The mark is the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation.
+Labels are stored in the metadata of the session that owns the message, so they show up wherever that conversation is opened.
+
+Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries a "pending" mark in its session metadata and the conversation's own title until its first message, and convo-tree leaves it out of `/tree` and `/resume`. OpenCode's own `/sessions` list does show it while you're there. Apart from labels, that mark is the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation.
 
 ## handoff
 
@@ -144,6 +157,7 @@ npm run typecheck
 `npm install` only fetches type definitions and TypeScript. The plugins themselves have no dependencies: OpenCode provides `@opencode/plugin`, Solid, and OpenTUI at runtime.
 
 ```
+scripts/install.sh copy plugins into the OpenCode config folder
 plugins/
   convo-tree/      /resume and /tree
   ctx-bar/         footer bars
