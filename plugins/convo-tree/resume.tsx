@@ -17,6 +17,7 @@ import {
   type Family,
 } from "./sessions"
 import { renameSession } from "./actions"
+import { isPending } from "./pending"
 
 type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
 
@@ -41,7 +42,9 @@ export function ResumeView(props: { readonly back: Destination }) {
   const load = async (first: boolean) => {
     try {
       const [sessions, projects] = await Promise.all([loadSessions(context.client), loadProjects(context.client)])
-      const families = buildFamilies(sessions)
+      // A pending branch is only a position until its first message, so it
+      // doesn't count as a fork (see pending.ts).
+      const families = buildFamilies(sessions.filter((s) => !isPending(s)))
       if (first) {
         // Only the current project starts expanded.
         const current = currentProjectID(projects)

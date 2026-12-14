@@ -38,11 +38,17 @@ const withoutMark = (session: SessionInfo) => {
  */
 const markedHere = new Set<string>()
 
-export async function markPending(context: Context, fork: SessionInfo): Promise<void> {
+/**
+ * Marks a fresh fork as pending. Until its first message it carries the
+ * conversation's own title (instead of "<title> (fork #1)"), so its tab reads
+ * as the same conversation.
+ */
+export async function markPending(context: Context, fork: SessionInfo, title: string | undefined): Promise<void> {
   markedHere.add(fork.id)
   await context.client.session.update({
     sessionID: fork.id,
     metadata: { ...(fork.metadata ?? {}), [PENDING_KEY]: true } as never,
+    ...(title ? { title } : {}),
   })
 }
 

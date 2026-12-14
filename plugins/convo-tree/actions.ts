@@ -125,7 +125,7 @@ export async function moveTo(context: Context, request: MoveRequest): Promise<vo
       const fork = await context.client.session.fork({ sessionID: destination.owner.id, before: destination.before })
       sessionID = fork.id
       created = true
-      await markPending(context, fork)
+      await markPending(context, fork, destination.owner.title)
     } catch (error) {
       context.ui.toast.show({ title: "Branch failed", message: errorMessage(error), variant: "error" })
       return

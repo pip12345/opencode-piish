@@ -131,18 +131,31 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         children: item.children.map(toNode),
       }
     }
-    return { roots: messageTree(value.members).map(toNode), targets }
+    // A pending branch without messages is a position, not a branch yet,
+    // so it gets no row. If you're in one, the dot marks the message you
+    // moved to instead (see hereKey).
+    const shown = new Map(
+      [...value.members].filter(([, m]) => !(isPending(m.session) && m.users.length === 0)),
+    )
+    return { roots: messageTree(shown).map(toNode), targets }
   })
 
   /**
-   * The row for the current session: its last message, or the session itself
-   * when it is a fork with no messages of its own yet.
+   * The row for where you are: the current session's last message. In a
+   * pending branch without messages, that's the message you moved to (the
+   * last one on its path). Any other fork without messages has its own row.
    */
   const hereKey = () => {
     const value = loaded()
-    const own = value?.members.get(props.sessionID)?.users ?? []
+    const current = value?.members.get(props.sessionID)
+    const own = current?.users ?? []
     const last = own.at(-1)
-    return last ? `m:${props.sessionID}:${last.id}` : `s:${props.sessionID}`
+    if (last) return `m:${props.sessionID}:${last.id}`
+    if (current && isPending(current.session)) {
+      const point = currentPath().at(-1)
+      if (point) return `m:${point.sessionID}:${point.id}`
+    }
+    return `s:${props.sessionID}`
   }
 
   const sessionOf = (target: Target) => (target.kind === "session" ? target.session : target.owner)
