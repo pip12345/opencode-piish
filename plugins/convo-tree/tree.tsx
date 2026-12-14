@@ -8,9 +8,11 @@ import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { createMemo, createSignal, Match, Switch } from "solid-js"
-import { branch, renameSession, switchBranch } from "./actions"
+import { moveTo, renameSession, type Destination as MoveDestination, type MoveRequest } from "./actions"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
+import { branchTitle, isPending, settlePending } from "./pending"
 import {
+  forkAnchor,
   loadMessages,
   loadSessions,
   memberMessages,
@@ -47,6 +49,14 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           members.set(session.id, memberMessages(session, await loadMessages(context.client, session.id)))
         }),
       )
+      // Pending branches left behind without a message (for example when the
+      // TUI closed before they could be cleaned up) are removed here.
+      for (const session of family) {
+        if (session.id === props.sessionID || !isPending(session)) continue
+        if (members.get(session.id)?.users.length) continue
+        members.delete(session.id)
+        void settlePending(context, session.id)
+      }
       setState({ root, members })
     } catch (error) {
       setState({ error: error instanceof Error ? error.message : String(error) })
@@ -103,12 +113,16 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         key,
         label: [
           ...(isHere ? [hereDot] : []),
-          // A fork's name is shown where its branch begins.
+          // A fork's name is shown where its branch begins. A branch titled
+          // after its first message (see pending.ts) would repeat that
+          // message, so it only gets the ⑂ marker.
           ...(item.forkStart
-            ? [
-                { text: `⑂ ${oneLine(item.owner.title ?? "Untitled", 30)}`, tone: "branch", bold: true } as const,
-                { text: "  ", tone: "line" } as const,
-              ]
+            ? item.owner.title === branchTitle(item.message.text)
+              ? [{ text: "⑂ ", tone: "branch", bold: true } as const]
+              : [
+                  { text: `⑂ ${oneLine(item.owner.title ?? "Untitled", 30)}`, tone: "branch", bold: true } as const,
+                  { text: "  ", tone: "line" } as const,
+                ]
             : []),
           // The dot replaces the › marker on the row where you are.
           ...(isHere ? [] : [{ text: "› ", tone: path ? "accent" : "line" } as const]),
@@ -131,81 +145,100 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     return last ? `m:${props.sessionID}:${last.id}` : `s:${props.sessionID}`
   }
 
-  const openBranchDialog = async (owner: SessionInfo, message: UserMessage) => {
-    const value = loaded()
-    if (!value) return
-    // Branching after a message keeps that message and its whole reply. The
-    // fork API copies history before a given message, so the fork is cut at
-    // the owner's next user message, or copies everything when there is none.
-    const users = value.members.get(owner.id)?.users ?? []
-    const before = users[users.findIndex((u) => u.id === message.id) + 1]?.id
+  const sessionOf = (target: Target) => (target.kind === "session" ? target.session : target.owner)
 
-    // The summary covers the current session's path from where it stops
-    // sharing history with the new branch.
+  /**
+   * Where Enter on a row leads, and the path of messages kept there.
+   *
+   * A message means the point right after it and its reply. If it is the
+   * last message of its session, that point is the end of that session. If a
+   * branch with no messages yet already starts there, it is reused. Otherwise
+   * a new branch is made there (see moveTo). A session row is a branch with
+   * no messages yet, and leads to that session.
+   */
+  const destinationOf = (target: Target): { destination: MoveDestination; kept: UserMessage[] } | undefined => {
+    const value = loaded()
+    if (!value) return undefined
+    const toSession = (sessionID: string) => ({
+      destination: { kind: "session" as const, sessionID },
+      kept: pathTo(sessionID, value.members),
+    })
+    if (target.kind === "session") return toSession(target.session.id)
+    const owner = value.members.get(target.owner.id)
+    if (!owner) return undefined
+    const next = owner.users[owner.users.findIndex((u) => u.id === target.message.id) + 1]
+    if (!next) return toSession(owner.session.id)
+    const empty = [...value.members.values()].find(
+      (m) =>
+        m.session.fork?.sessionID === owner.session.id &&
+        m.users.length === 0 &&
+        forkAnchor(owner, m.session) === target.message.id,
+    )
+    if (empty) return toSession(empty.session.id)
+    return {
+      destination: { kind: "position", owner: owner.session, before: next.id },
+      kept: pathTo(owner.session.id, value.members, next.id),
+    }
+  }
+
+  const open = async (node: TreeNode) => {
+    const target = model().targets.get(node.key)
+    const move = target && destinationOf(target)
+    if (!move) return
+    const { destination, kept } = move
+    if (destination.kind === "session" && destination.sessionID === props.sessionID) {
+      context.ui.router.navigate({ type: "session", sessionID: props.sessionID })
+      return
+    }
+
+    // Like pi: when the move leaves part of the current path behind, offer
+    // to bring a summary of that part along.
     const current = currentPath()
-    const kept = pathTo(owner.id, value.members, before)
     let shared = 0
     while (shared < current.length && shared < kept.length && current[shared].id === kept[shared].id) shared++
     const start = current[shared]
-
-    type Choice = "plain" | "summary" | "focus"
-    const choice = await context.ui.dialog.select<Choice>({
-      title: `Branch after: ${oneLine(message.text, 50)}`,
-      options: [
-        {
-          title: "Branch here",
-          value: "plain",
-          description: "New fork that keeps this message, its reply and everything before it.",
-        },
-        ...(start
-          ? [
-              {
-                title: "Branch here with summary",
-                value: "summary" as const,
-                description: `Also carry over a summary of the current branch from "${oneLine(start.text, 40)}".`,
-              },
-              {
-                title: "Branch with summary, custom focus",
-                value: "focus" as const,
-                description: "Same, and tell the summary what to focus on.",
-              },
-            ]
-          : []),
-      ],
-    })
-    if (!choice) return
-    let focus: string | undefined
-    if (choice === "focus") {
-      focus = (await context.ui.dialog.prompt({ title: "Summary focus", placeholder: "What should the summary keep?" }))?.trim()
-      if (focus === undefined) return
+    let summary: MoveRequest["summary"]
+    if (start) {
+      type Choice = "none" | "summary" | "focus"
+      const choice = await context.ui.dialog.select<Choice>({
+        title: `Leaving behind: ${oneLine(start.text, 50)}`,
+        options: [
+          { title: "No summary", value: "none", description: "Just go there." },
+          { title: "Summarize", value: "summary", description: "Bring a summary of what you leave behind." },
+          {
+            title: "Summarize with custom focus",
+            value: "focus",
+            description: "Same, and say what the summary should keep.",
+          },
+        ],
+      })
+      if (!choice) return
+      if (choice !== "none") {
+        let focus: string | undefined
+        if (choice === "focus") {
+          focus = (
+            await context.ui.dialog.prompt({ title: "Summary focus", placeholder: "What should the summary keep?" })
+          )?.trim()
+          if (focus === undefined) return
+        }
+        summary = { sessionID: props.sessionID, start, focus: focus || undefined }
+      }
     }
-    await branch(context, {
-      fromID: props.sessionID,
-      owner,
-      before,
-      summary: choice === "plain" || !start ? undefined : { sessionID: props.sessionID, start, focus: focus || undefined },
-    })
-  }
-
-  const sessionOf = (target: Target) => (target.kind === "session" ? target.session : target.owner)
-
-  // Enter always goes somewhere and never changes anything. Branching has
-  // its own key, so the two can't be confused.
-  const open = (node: TreeNode) => {
-    const target = model().targets.get(node.key)
-    if (target) switchBranch(context, props.sessionID, sessionOf(target).id)
+    await moveTo(context, { fromID: props.sessionID, destination, summary })
   }
 
   const status = (node: TreeNode | undefined) => {
     const target = node ? model().targets.get(node.key) : undefined
-    if (!target) return ""
-    const session = sessionOf(target)
-    const name = `"${oneLine(session.title ?? "Untitled", 40)}"`
-    const here = session.id === props.sessionID
-    if (target.kind === "session") {
-      return `Empty branch ${name}${here ? " (you are here)" : ""} · enter: open it · r: rename it`
+    const move = target && destinationOf(target)
+    if (!target || !move) return ""
+    const rename = ` · r: rename "${oneLine(sessionOf(target).title ?? "Untitled", 30)}"`
+    const destination = move.destination
+    if (destination.kind === "session" && destination.sessionID === props.sessionID) {
+      return `You are here · enter: back to the conversation${rename}`
     }
-    return `In ${name} · enter: ${here ? "stay here" : "open that session"} · b: branch after this message · r: rename the session`
+    if (destination.kind === "position") return `enter: go here (a new branch starts when you type)${rename}`
+    if (target.kind === "session") return `Branch with no messages yet · enter: go there${rename}`
+    return `enter: go here${rename}`
   }
 
   return (
@@ -229,8 +262,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           hints={[
             ["↑↓", "move"],
             ["←→", "fold"],
-            ["enter", "go to"],
-            ["b", "branch"],
+            ["enter", "go here"],
             ["r", "rename"],
             ["esc", "back"],
           ]}
@@ -239,18 +271,10 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           collapsed={collapsed()}
           onCollapsedChange={setCollapsed}
           initialKey={hereKey()}
-          onOpen={open}
+          onOpen={(node) => void open(node)}
           onBack={() => context.ui.router.navigate(props.back)}
           status={status}
           commands={(selected) => [
-            {
-              bind: "b",
-              run: () => {
-                const target = selected ? model().targets.get(selected.key) : undefined
-                if (target?.kind === "message") void openBranchDialog(target.owner, target.message)
-                else context.ui.toast.show({ message: "Select one of your messages (›) to branch after it." })
-              },
-            },
             {
               bind: "r",
               run: async () => {

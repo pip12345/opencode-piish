@@ -3,14 +3,17 @@
  *
  * - /resume lists conversations grouped by project, with forks folded into
  *   the conversation they came from.
- * - /tree shows the current conversation's forks and lets you branch from an
- *   earlier message, optionally carrying a summary of the branch you leave.
+ * - /tree shows the current conversation's forks. Enter moves to any point,
+ *   branching there once you type, optionally carrying a summary of the
+ *   branch you leave.
  *
- * Fork relationships come from OpenCode's own session data, so this plugin
- * stores nothing of its own.
+ * Fork relationships come from OpenCode's own session data. The only thing
+ * this plugin stores is a mark on branches still waiting for their first
+ * message (see pending.ts).
  */
 import { Plugin } from "@opencode/plugin/tui"
 import type { Destination, Route } from "@opencode/plugin/tui/context"
+import { watchPending } from "./pending"
 import { ResumeView } from "./resume"
 import { TreeView } from "./tree"
 
@@ -79,7 +82,10 @@ export default Plugin.define({
       ],
     }))
 
+    const stopPending = watchPending(context)
+
     return () => {
+      stopPending()
       stopResume()
       stopTree()
     }

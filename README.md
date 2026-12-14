@@ -76,31 +76,34 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 ```
 
 - Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
-- `⑂ name` marks where a branch starts. A green `●` marks where you are: the last message of the session you're in.
+- `⑂` marks where a branch starts, followed by its name unless the name is just its first message. A green `●` marks where you are.
 - A branch that has no messages of its own yet shows as `no messages yet`.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` / `j` `k` | Move |
 | `←` `→` / `h` `l` | Fold or unfold at a branch point. `←` elsewhere jumps up to the branch point |
-| `Enter` | Go to the session that message belongs to |
-| `b` | Branch after this message |
+| `Enter` | Go to that point of the conversation |
 | `r` | Rename the session |
 | `Esc` / `q` | Go back |
 
-Switching to another branch reuses the current tab instead of opening a new one. Only the tab of the session you leave is closed. The session itself is untouched.
+### Moving around and branching
 
-### Branching with a summary
+Like in pi, `Enter` on any message takes you to that point: right after that message and its reply. There's no separate branch command. A branch appears once you type.
 
-`b` on a message creates a new branch that keeps that message, its reply, and everything before it. You choose how:
+- At the end of a branch (or a session), you just go there.
+- Anywhere else, you land in a new branch that starts at that point. Send a message and it becomes a real branch, named after that message. Leave without sending anything and it is deleted again, so looking around leaves nothing behind.
+- Switching reuses the current tab instead of opening a new one. Only the tab of the session you leave is closed. The session itself is untouched.
 
-1. **Branch here**: just the branch.
-2. **Branch here with summary**: the model summarizes the part of your current branch you're leaving behind (goal, decisions and findings, relevant files and commands, open questions). The summary is queued in the new branch and reaches the model together with your next prompt. It is labeled "Branch summary" in the transcript.
-3. **Branch with summary, custom focus**: the same, plus your own instructions for what the summary should keep.
+When the move leaves part of your current path behind, you're asked what to do with it, as in pi:
 
-You're then asked to name the branch, so it doesn't stay `(fork #1)`.
+1. **No summary**: just go there.
+2. **Summarize**: the model summarizes the part you're leaving behind (goal, decisions and findings, relevant files and commands, open questions). The summary waits at the new point and reaches the model together with your next message. In the transcript it shows as one "Branch summary" line.
+3. **Summarize with custom focus**: the same, plus your own instructions for what the summary should keep.
 
-The summary is written by the session's model, and its token cost counts toward the session you branch from.
+The summary is written by the session's model, and its token cost counts toward the session you leave.
+
+New branches carry a "pending" mark in their session metadata until their first message. That mark is the only thing convo-tree stores. If OpenCode closes while you're in an empty branch, it is cleaned up the next time `/tree` opens that conversation.
 
 ## handoff
 

@@ -1,9 +1,10 @@
 /**
- * Session changes made from the views: renaming, and branching from an
- * earlier message with an optional summary of the branch being left.
+ * Session changes made from the views: renaming, and moving to another point
+ * of a conversation, optionally carrying a summary of the branch being left.
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
+import { markPending } from "./pending"
 import type { UserMessage } from "./sessions"
 
 /**
@@ -69,14 +70,17 @@ function summaryPrompt(start: string, focus: string | undefined): string {
   ].join("\n")
 }
 
-export type BranchRequest = {
-  /** The session the user is in; the new branch replaces its tab. */
+/** Where a move goes: an existing session, or a new branch at a position. */
+export type Destination =
+  | { readonly kind: "session"; readonly sessionID: string }
+  /** A new branch of `owner` that keeps everything before message `before`. */
+  | { readonly kind: "position"; readonly owner: SessionInfo; readonly before: string }
+
+export type MoveRequest = {
+  /** The session the user is in. The destination replaces its tab. */
   readonly fromID: string
-  /** The session the branch is made from; the picked message belongs to it. */
-  readonly owner: SessionInfo
-  /** The fork keeps everything before this message ID, or all history if unset. */
-  readonly before: string | undefined
-  /** Summarize the current session from this message onward, if set. */
+  readonly destination: Destination
+  /** Summarize this session from `start` onward and bring it along. */
   readonly summary?: {
     readonly sessionID: string
     readonly start: UserMessage
@@ -85,15 +89,16 @@ export type BranchRequest = {
 }
 
 /**
- * Forks `owner`, keeping history up to `before`. With a summary, the summary is
- * generated first, because it is the slow step most likely to fail, and is
- * then queued in the fork without starting it. The model reads it with the
- * next prompt sent in the fork. Returns the fork's ID.
+ * Moves to `destination`. A position becomes a pending branch: a fork that
+ * is deleted again if the user leaves it without sending anything (see
+ * pending.ts). With a summary, it is generated first, because it is the slow
+ * step most likely to fail, and then queued at the destination without
+ * starting the model. The model reads it with the next prompt sent there.
  */
-export async function branch(context: Context, request: BranchRequest): Promise<string | undefined> {
+export async function moveTo(context: Context, request: MoveRequest): Promise<void> {
   let summary: string | undefined
   if (request.summary) {
-    context.ui.toast.show({ message: "Summarizing the current branch…", variant: "info", duration: 60_000 })
+    context.ui.toast.show({ message: "Summarizing the branch you're leaving…", variant: "info", duration: 60_000 })
     try {
       const result = await context.client.session.generate({
         sessionID: request.summary.sessionID,
@@ -102,63 +107,53 @@ export async function branch(context: Context, request: BranchRequest): Promise<
       summary = result.text.trim()
     } catch (error) {
       context.ui.toast.show({ title: "Summary failed", message: errorMessage(error), variant: "error" })
-      return undefined
+      return
     }
     if (!summary) {
-      context.ui.toast.show({ message: "The summary came back empty. Nothing was branched.", variant: "error" })
-      return undefined
+      context.ui.toast.show({ message: "The summary came back empty. Nothing changed.", variant: "error" })
+      return
     }
   }
 
-  let forkID: string
-  try {
-    const fork = await context.client.session.fork(
-      request.before ? { sessionID: request.owner.id, before: request.before } : { sessionID: request.owner.id },
-    )
-    forkID = fork.id
-  } catch (error) {
-    context.ui.toast.show({ title: "Branch failed", message: errorMessage(error), variant: "error" })
-    return undefined
+  const destination = request.destination
+  let sessionID: string
+  let created = false
+  if (destination.kind === "session") {
+    sessionID = destination.sessionID
+  } else {
+    try {
+      const fork = await context.client.session.fork({ sessionID: destination.owner.id, before: destination.before })
+      sessionID = fork.id
+      created = true
+      await markPending(context, fork)
+    } catch (error) {
+      context.ui.toast.show({ title: "Branch failed", message: errorMessage(error), variant: "error" })
+      return
+    }
   }
 
   if (summary) {
     try {
       await context.client.session.synthetic({
-        sessionID: forkID,
+        sessionID,
         text: SUMMARY_PREAMBLE + summary,
         description: "Branch summary",
         resume: false,
       })
     } catch (error) {
-      // A fork without the summary the user asked for would silently lose
-      // the branch's context, so remove it rather than leave it behind.
-      await context.client.session.remove({ sessionID: forkID }).catch(() => undefined)
+      // Without the summary the user asked for, the branch would silently
+      // lack context, so a branch made just now is removed again.
+      if (created) await context.client.session.remove({ sessionID }).catch(() => undefined)
       context.ui.toast.show({ title: "Adding the summary failed", message: errorMessage(error), variant: "error" })
-      return undefined
+      return
     }
   }
 
-  // Every fork is titled "<source title> (fork #n)" by default, which says
-  // nothing about what the branch is for, so offer to name it right away.
-  const name = (
-    await context.ui.dialog.prompt({
-      title: "Name this branch",
-      description: "Leave empty to keep the default title.",
-      placeholder: "e.g. try JWT instead",
-    })
-  )?.trim()
-  if (name) {
-    await context.client.session.update({ sessionID: forkID, title: name }).catch((error) =>
-      context.ui.toast.show({ title: "Naming failed", message: errorMessage(error), variant: "error" }),
-    )
-  }
-
-  switchBranch(context, request.fromID, forkID)
-  context.ui.toast.show({ message: `Branched${summary ? " with summary" : ""}.`, variant: "success" })
-  return forkID
+  switchBranch(context, request.fromID, sessionID)
+  if (summary) context.ui.toast.show({ message: "Summary added. It goes along with your next message.", variant: "success" })
 }
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   if (error && typeof error === "object" && "message" in error) return String(error.message)
   return String(error)
