@@ -49,17 +49,51 @@ export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[
   return sessions
 }
 
+/** The parts of a stored message the views use. */
+export type SlimMessage = {
+  readonly id: string
+  readonly type: string
+  readonly created: number
+  /** User message text. */
+  readonly text?: string
+  /** Compaction status, such as "completed". */
+  readonly status?: string
+}
+
+function slim(message: SessionMessageInfo): SlimMessage {
+  const fields = message as { text?: unknown; status?: unknown }
+  return {
+    id: message.id,
+    type: message.type,
+    created: message.time.created,
+    ...(message.type === "user" && typeof fields.text === "string" ? { text: fields.text } : {}),
+    ...(message.type === "compaction" && typeof fields.status === "string" ? { status: fields.status } : {}),
+  }
+}
+
+/**
+ * Slim message lists by session, reused while the session's `updated` time
+ * is unchanged. Exports include every tool output, so refetching every
+ * branch each time /tree opens gets slow for big conversations. Lives as long
+ * as the plugin is loaded.
+ */
+const messageCache = new Map<string, { readonly updated: number; readonly messages: readonly SlimMessage[] }>()
+
 /**
  * A session's full message history, oldest first.
  *
  * Other sources fall short: the TUI's message cache holds only recent
  * messages, `session.context` drops what compaction replaced, and the plugin
- * client has no paged message list. Export returns everything, including
- * tool output, so it is heavier but complete.
+ * client has no paged message list. Export returns everything, so it is
+ * heavier but complete. Only the slim fields are kept, and they are cached.
  */
-export async function loadMessages(client: OpenCodeClient, sessionID: string): Promise<readonly SessionMessageInfo[]> {
-  const exported = await client.experimental.session.export({ sessionID })
-  return exported.messages as readonly SessionMessageInfo[]
+export async function loadMessages(client: OpenCodeClient, session: SessionInfo): Promise<readonly SlimMessage[]> {
+  const cached = messageCache.get(session.id)
+  if (cached && cached.updated === session.time.updated) return cached.messages
+  const exported = await client.experimental.session.export({ sessionID: session.id })
+  const messages = (exported.messages as readonly SessionMessageInfo[]).map(slim)
+  messageCache.set(session.id, { updated: session.time.updated, messages })
+  return messages
 }
 
 export async function loadProjects(client: OpenCodeClient): Promise<Project[]> {
@@ -118,25 +152,29 @@ export type UserMessage = {
   readonly created: number
 }
 
+/** A point where a session's history was replaced by a summary. */
+export type Compaction = { readonly id: string; readonly created: number }
+
 /** One family member's messages, split into what it copied and what it added. */
 export type MemberMessages = {
   readonly session: SessionInfo
-  /** Every message in the session, copied history included, in order. */
-  readonly all: readonly SessionMessageInfo[]
-  /** Index in `all` of each message, for locating fork boundaries. */
+  /** Index of each message in the session, copied history included, for locating fork boundaries. */
   readonly position: ReadonlyMap<string, number>
   /** The session's own user messages, not the copied ones. */
   readonly users: readonly UserMessage[]
+  /** The session's own completed compactions. */
+  readonly compactions: readonly Compaction[]
 }
 
-export function memberMessages(session: SessionInfo, all: readonly SessionMessageInfo[]): MemberMessages {
-  const own = all.filter((m) => m.time.created >= session.time.created)
+export function memberMessages(session: SessionInfo, all: readonly SlimMessage[]): MemberMessages {
+  const own = all.filter((m) => m.created >= session.time.created)
   const users = own.flatMap((m) =>
-    m.type === "user"
-      ? [{ id: m.id, text: (m as { text?: string }).text ?? "", sessionID: session.id, created: m.time.created }]
-      : [],
+    m.type === "user" ? [{ id: m.id, text: m.text ?? "", sessionID: session.id, created: m.created }] : [],
   )
-  return { session, all, position: new Map(all.map((m, i) => [m.id, i])), users }
+  const compactions = own.flatMap((m) =>
+    m.type === "compaction" && m.status === "completed" ? [{ id: m.id, created: m.created }] : [],
+  )
+  return { session, position: new Map(all.map((m, i) => [m.id, i])), users, compactions }
 }
 
 /**
@@ -171,14 +209,23 @@ export type TreeItem =
       readonly forkStart: boolean
       readonly children: readonly TreeItem[]
     }
+  | {
+      readonly kind: "compaction"
+      readonly owner: SessionInfo
+      readonly compaction: Compaction
+      /** The owner's last user message before the compaction, if any. */
+      readonly after: UserMessage | undefined
+      readonly children: readonly TreeItem[]
+    }
   | { readonly kind: "empty"; readonly session: SessionInfo; readonly children: readonly TreeItem[] }
 
 /**
  * A family's user messages as one tree, the way pi shows a session: each
- * message's children are what came next, so a message has several children
- * only where the conversation branched. Children are ordered oldest first.
+ * entry's children are what came next, so an entry has several children only
+ * where the conversation branched. Children are ordered oldest first.
+ * Compactions sit in the line between the messages they came between.
  *
- * A session's first own message continues from where the session was forked:
+ * A session's first own entry continues from where the session was forked:
  * its fork anchor in the source session. A fork that keeps none of its
  * source's own messages continues from wherever the source itself began.
  */
@@ -191,44 +238,68 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
     return forkAnchor(source, session) ?? startOf(source.session, seen)
   }
 
-  // Entries waiting under the message they follow; `undefined` is the top.
-  type Pending =
-    | { kind: "message"; owner: SessionInfo; message: UserMessage; forkStart: boolean; time: number }
-    | { kind: "empty"; session: SessionInfo; time: number }
-  const after = new Map<string | undefined, Pending[]>()
-  const add = (at: string | undefined, entry: Pending) => after.set(at, [...(after.get(at) ?? []), entry])
+  // Entries waiting under the entry they follow (by ID); `undefined` is the top.
+  type Entry = (
+    | { kind: "message"; owner: SessionInfo; message: UserMessage; forkStart: boolean }
+    | { kind: "compaction"; owner: SessionInfo; compaction: Compaction; after: UserMessage | undefined }
+    | { kind: "empty"; session: SessionInfo }
+  ) & { id: string; time: number }
+  const after = new Map<string | undefined, Entry[]>()
+  const add = (at: string | undefined, entry: Entry) => after.set(at, [...(after.get(at) ?? []), entry])
 
   for (const member of members.values()) {
     const session = member.session
-    if (member.users.length === 0) {
-      if (session.fork) add(startOf(session, new Set()), { kind: "empty", session, time: session.time.created })
+    if (member.users.length === 0 && member.compactions.length === 0) {
+      if (session.fork) {
+        add(startOf(session, new Set()), { kind: "empty", session, id: session.id, time: session.time.created })
+      }
       continue
     }
-    member.users.forEach((message, i) =>
-      add(i === 0 ? startOf(session, new Set()) : member.users[i - 1].id, {
-        kind: "message",
-        owner: session,
-        message,
-        forkStart: i === 0 && Boolean(session.fork),
-        time: message.created,
-      }),
-    )
+    const line = [
+      ...member.users.map((message) => ({ created: message.created, message })),
+      ...member.compactions.map((compaction) => ({ created: compaction.created, compaction })),
+    ].sort((a, b) => a.created - b.created)
+    let previous = startOf(session, new Set())
+    let lastUser: UserMessage | undefined
+    let firstMessage = true
+    for (const step of line) {
+      if ("message" in step) {
+        add(previous, {
+          kind: "message",
+          owner: session,
+          message: step.message,
+          forkStart: firstMessage && Boolean(session.fork),
+          id: step.message.id,
+          time: step.created,
+        })
+        previous = step.message.id
+        lastUser = step.message
+        firstMessage = false
+      } else {
+        add(previous, {
+          kind: "compaction",
+          owner: session,
+          compaction: step.compaction,
+          after: lastUser,
+          id: step.compaction.id,
+          time: step.created,
+        })
+        previous = step.compaction.id
+      }
+    }
   }
 
   const build = (at: string | undefined): TreeItem[] =>
     (after.get(at) ?? [])
       .sort((a, b) => a.time - b.time)
-      .map((entry) =>
-        entry.kind === "empty"
-          ? { kind: "empty", session: entry.session, children: [] }
-          : {
-              kind: "message",
-              owner: entry.owner,
-              message: entry.message,
-              forkStart: entry.forkStart,
-              children: build(entry.message.id),
-            },
-      )
+      .map((entry): TreeItem => {
+        const children = entry.kind === "empty" ? [] : build(entry.id)
+        if (entry.kind === "empty") return { kind: "empty", session: entry.session, children }
+        if (entry.kind === "compaction") {
+          return { kind: "compaction", owner: entry.owner, compaction: entry.compaction, after: entry.after, children }
+        }
+        return { kind: "message", owner: entry.owner, message: entry.message, forkStart: entry.forkStart, children }
+      })
   return build(undefined)
 }
 

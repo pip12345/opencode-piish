@@ -2,13 +2,14 @@
  * /tree: one conversation with all of its forks, drawn pi style as a tree of
  * user messages (see messageTree). Unbranched stretches read as a straight
  * column, and the path from the first message to the current session is
- * highlighted while other branches are muted.
+ * highlighted while other branches are muted. Compactions show as markers in
+ * the line, messages can carry labels, and `/` searches messages and labels.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { createMemo, createSignal, Match, Switch } from "solid-js"
-import { moveTo, renameSession, type Destination as MoveDestination, type MoveRequest } from "./actions"
+import { moveTo, renameSession, errorMessage, type Destination as MoveDestination, type MoveRequest } from "./actions"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, settlePending } from "./pending"
 import {
@@ -24,16 +25,40 @@ import {
   type UserMessage,
 } from "./sessions"
 
+/**
+ * Session metadata key for message labels: a map from message ID to label,
+ * kept on the session that owns the message.
+ */
+const LABELS_KEY = "piish.convo-tree.labels"
+
+type Labels = Readonly<Record<string, string>>
+
+const labelsOf = (session: SessionInfo): Labels => {
+  const value = session.metadata?.[LABELS_KEY]
+  return value && typeof value === "object" ? (value as Labels) : {}
+}
+
 type Loaded = { readonly root: SessionInfo; readonly members: ReadonlyMap<string, MemberMessages> }
 
 type Target =
   | { readonly kind: "session"; readonly session: SessionInfo }
   | { readonly kind: "message"; readonly owner: SessionInfo; readonly message: UserMessage }
 
+type Row = {
+  readonly target?: Target
+  /** The row's parent in the tree, for unfolding the way to a search match. */
+  readonly parent?: string
+  /** Lowercased message text and label, for search. */
+  readonly searchText?: string
+  readonly compaction?: boolean
+}
+
 export function TreeView(props: { readonly sessionID: string; readonly back: Destination }) {
   const context = usePlugin()
   const [state, setState] = createSignal<Loaded | { error: string } | undefined>()
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
+  const [query, setQuery] = createSignal("")
+  const [focus, setFocus] = createSignal<{ key: string }>()
 
   const load = async () => {
     try {
@@ -46,7 +71,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       const members = new Map<string, MemberMessages>()
       await Promise.all(
         family.map(async (session) => {
-          members.set(session.id, memberMessages(session, await loadMessages(context.client, session.id)))
+          members.set(session.id, memberMessages(session, await loadMessages(context.client, session)))
         }),
       )
       // Pending branches left behind without a message (for example when the
@@ -80,19 +105,23 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
 
   const model = createMemo(() => {
     const value = loaded()
-    const targets = new Map<string, Target>()
-    if (!value) return { roots: [] as TreeNode[], targets }
+    const rows = new Map<string, Row>()
+    /** Row keys in display order, including rows inside folded branches. */
+    const order: string[] = []
+    if (!value) return { roots: [] as TreeNode[], rows, order }
     const onPath = new Set(currentPath().map((u) => u.id))
     const here = hereKey()
+    const search = query().toLowerCase()
 
     // The row for where you are starts with a green dot, so it's found by
     // scanning the left edge like the rest of the tree.
     const hereDot: Segment = { text: "● ", tone: "here", bold: true }
 
-    const toNode = (item: TreeItem): TreeNode => {
+    const toNode = (item: TreeItem, parent: string | undefined): TreeNode => {
       if (item.kind === "empty") {
         const key = `s:${item.session.id}`
-        targets.set(key, { kind: "session", session: item.session })
+        rows.set(key, { target: { kind: "session", session: item.session }, parent })
+        order.push(key)
         return {
           key,
           label: [
@@ -103,12 +132,45 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           meta: [{ text: timeAgo(item.session.time.created), tone: "muted" }],
         }
       }
+
+      if (item.kind === "compaction") {
+        const key = `c:${item.owner.id}:${item.compaction.id}`
+        // Going to a compaction means going to the point after the message
+        // before it, so it shares that message's target.
+        const target = item.after ? ({ kind: "message", owner: item.owner, message: item.after } as const) : undefined
+        rows.set(key, { target, parent, compaction: true })
+        order.push(key)
+        // On your path when the conversation you're in continues past it.
+        const owner = value.members.get(item.owner.id)
+        const nextUser = owner?.users.find((u) => u.created > item.compaction.created)
+        const path =
+          (!item.after || onPath.has(item.after.id)) &&
+          (item.owner.id === props.sessionID || (nextUser !== undefined && onPath.has(nextUser.id)))
+        return {
+          key,
+          label: [
+            { text: "◇ ", tone: path ? "accent" : "line" },
+            { text: "compacted", tone: "muted" },
+          ],
+          meta: [{ text: timeAgo(item.compaction.created), tone: "muted" }],
+          children: item.children.map((child) => toNode(child, key)),
+        }
+      }
+
       const key = `m:${item.owner.id}:${item.message.id}`
-      targets.set(key, { kind: "message", owner: item.owner, message: item.message })
+      const label = labelsOf(item.owner)[item.message.id]
+      const text = oneLine(item.message.text) || "(attachment only)"
+      rows.set(key, {
+        target: { kind: "message", owner: item.owner, message: item.message },
+        parent,
+        searchText: `${item.message.text}\n${label ?? ""}`.toLowerCase(),
+      })
+      order.push(key)
       // Your path reads bright with an accent marker. Other branches are
       // dimmed so the path stands out without a wall of accent color.
       const path = onPath.has(item.message.id)
       const isHere = key === here
+      const match = search !== "" && rows.get(key)!.searchText!.includes(search)
       return {
         key,
         label: [
@@ -126,9 +188,11 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
             : []),
           // The dot replaces the › marker on the row where you are.
           ...(isHere ? [] : [{ text: "› ", tone: path ? "accent" : "line" } as const]),
-          { text: oneLine(item.message.text) || "(attachment only)", tone: path ? "base" : "muted" },
+          ...(label ? [{ text: `[${label}] `, tone: "label", bold: true } as const] : []),
+          // Search matches stand out in bold, on and off your path.
+          { text, tone: path || match ? "base" : "muted", bold: match },
         ],
-        children: item.children.map(toNode),
+        children: item.children.map((child) => toNode(child, key)),
       }
     }
     // A pending branch without messages is a position, not a branch yet,
@@ -137,7 +201,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const shown = new Map(
       [...value.members].filter(([, m]) => !(isPending(m.session) && m.users.length === 0)),
     )
-    return { roots: messageTree(shown).map(toNode), targets }
+    return { roots: messageTree(shown).map((item) => toNode(item, undefined)), rows, order }
   })
 
   /**
@@ -195,7 +259,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
   }
 
   const open = async (node: TreeNode) => {
-    const target = model().targets.get(node.key)
+    const target = model().rows.get(node.key)?.target
     const move = target && destinationOf(target)
     if (!move) return
     const { destination, kept } = move
@@ -240,9 +304,102 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     await moveTo(context, { fromID: props.sessionID, destination, summary })
   }
 
+  // ---- Search ----
+
+  const matches = createMemo(() => {
+    const search = query().toLowerCase()
+    if (!search) return []
+    const { rows, order } = model()
+    return order.filter((key) => rows.get(key)?.searchText?.includes(search))
+  })
+
+  /** Selects a row, unfolding the branches it sits in. */
+  const reveal = (key: string) => {
+    const { rows } = model()
+    const next = new Set(collapsed())
+    for (let parent = rows.get(key)?.parent; parent; parent = rows.get(parent)?.parent) next.delete(parent)
+    setCollapsed(next)
+    setFocus({ key })
+  }
+
+  /**
+   * Jumps to the first match after (or before) display position `from`,
+   * wrapping around at the ends.
+   */
+  const jumpFrom = (from: number, step: 1 | -1) => {
+    const list = matches()
+    if (list.length === 0) {
+      if (query()) context.ui.toast.show({ message: `No messages match "${query()}".` })
+      return
+    }
+    const { order } = model()
+    const candidates = step === 1 ? list : [...list].reverse()
+    const next =
+      candidates.find((key) => (step === 1 ? order.indexOf(key) > from : order.indexOf(key) < from)) ?? candidates[0]
+    reveal(next)
+  }
+
+  const positionOf = (node: TreeNode | undefined) => (node ? model().order.indexOf(node.key) : -1)
+
+  const startSearch = async (selected: TreeNode | undefined) => {
+    const value = await context.ui.dialog.prompt({
+      title: "Search messages",
+      description: "Matches message text and labels.",
+      placeholder: "Text to find",
+      value: query(),
+    })
+    if (value === undefined) return
+    setQuery(value.trim())
+    // Start just before the selection, so a match on the selected row
+    // itself counts as the first one.
+    if (value.trim()) jumpFrom(positionOf(selected) - 1, 1)
+  }
+
+  // ---- Labels ----
+
+  /** Sets or clears the label of a message, stored on the session that owns it. */
+  const editLabel = async (target: Target | undefined) => {
+    if (target?.kind !== "message") {
+      context.ui.toast.show({ message: "Labels go on messages. Select one of your messages." })
+      return
+    }
+    const current = labelsOf(target.owner)[target.message.id] ?? ""
+    const value = await context.ui.dialog.prompt({
+      title: "Label",
+      description: "Leave empty to remove the label.",
+      placeholder: "e.g. decided on JWT",
+      value: current,
+    })
+    if (value === undefined || value.trim() === current) return
+    try {
+      // Metadata is replaced as a whole, so read it fresh and keep the rest.
+      const session = await context.client.session.get({ sessionID: target.owner.id })
+      const { [target.message.id]: _old, ...others } = labelsOf(session)
+      const labels = value.trim() ? { ...others, [target.message.id]: value.trim() } : others
+      await context.client.session.update({
+        sessionID: session.id,
+        metadata: { ...(session.metadata ?? {}), [LABELS_KEY]: labels } as never,
+      })
+      await load()
+    } catch (error) {
+      context.ui.toast.show({ title: "Label failed", message: errorMessage(error), variant: "error" })
+    }
+  }
+
   const status = (node: TreeNode | undefined) => {
-    const target = node ? model().targets.get(node.key) : undefined
+    if (query()) {
+      const list = matches()
+      const index = node ? list.indexOf(node.key) : -1
+      const position = index === -1 ? `${list.length} match${list.length === 1 ? "" : "es"}` : `${index + 1}/${list.length}`
+      return `Search "${query()}": ${position} · n: next · N: previous · esc: clear search`
+    }
+    const row = node ? model().rows.get(node.key) : undefined
+    const target = row?.target
     const move = target && destinationOf(target)
+    if (row?.compaction) {
+      const note = "Compacted here: the model only sees a summary of what came before"
+      return move ? `${note} · enter: go here` : note
+    }
     if (!target || !move) return ""
     const rename = ` · r: rename "${oneLine(sessionOf(target).title ?? "Untitled", 30)}"`
     const destination = move.destination
@@ -276,23 +433,30 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
             ["↑↓", "move"],
             ["←→", "fold"],
             ["enter", "go here"],
+            ["/", "search"],
+            ["L", "label"],
             ["r", "rename"],
-            ["esc", "back"],
+            ["esc", query() ? "clear search" : "back"],
           ]}
           roots={model().roots}
           linear
           collapsed={collapsed()}
           onCollapsedChange={setCollapsed}
           initialKey={hereKey()}
+          focus={focus()}
           onOpen={(node) => void open(node)}
-          onBack={() => context.ui.router.navigate(props.back)}
+          onBack={() => (query() ? setQuery("") : context.ui.router.navigate(props.back))}
           status={status}
           commands={(selected) => [
+            { bind: "/", run: () => void startSearch(selected) },
+            { bind: "n", run: () => jumpFrom(positionOf(selected), 1) },
+            { bind: "shift+n", run: () => jumpFrom(positionOf(selected), -1) },
+            { bind: "shift+l", run: () => void editLabel(selected ? model().rows.get(selected.key)?.target : undefined) },
             {
               bind: "r",
               run: async () => {
-                const target = selected ? model().targets.get(selected.key) : undefined
-                const session = target?.kind === "session" ? target.session : target?.owner
+                const target = selected ? model().rows.get(selected.key)?.target : undefined
+                const session = target && sessionOf(target)
                 if (session && (await renameSession(context, session))) void load()
               },
             },

@@ -14,8 +14,9 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
  * - `accent`: titles, keys, fold markers and the current path.
  * - `branch`: branch (fork) names.
  * - `here`: the current session.
+ * - `label`: labels you put on messages.
  */
-export type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here"
+export type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here" | "label"
 
 /** A run of text in one color. Rows and titles are lists of these. */
 export type Segment = { readonly text: string; readonly tone?: Tone; readonly bold?: boolean }
@@ -85,6 +86,11 @@ export function TreeList(props: {
   readonly collapsed: ReadonlySet<string>
   readonly onCollapsedChange: (next: Set<string>) => void
   readonly initialKey?: string
+  /**
+   * Moves the selection to this row. Pass a new object for every move, so
+   * moving to the same row twice still counts as a move.
+   */
+  readonly focus?: { readonly key: string }
   readonly onOpen: (node: TreeNode) => void
   readonly onBack: () => void
   /** Explains the selected row and what the keys do with it. */
@@ -105,6 +111,10 @@ export function TreeList(props: {
     flatten(props.roots, (key) => props.collapsed.has(key), props.linear ?? false),
   )
   const [selectedKey, setSelectedKey] = createSignal(props.initialKey)
+  createEffect(() => {
+    const focus = props.focus
+    if (focus) setSelectedKey(focus.key)
+  })
   const index = createMemo(() => {
     const i = rows().findIndex((row) => row.node.key === selectedKey())
     return i === -1 ? 0 : i
@@ -191,6 +201,8 @@ export function TreeList(props: {
         return theme.categorical[1][400]
       case "here":
         return theme.text.feedback.success.base
+      case "label":
+        return theme.text.feedback.warning.base
       default:
         return theme.text.base
     }
