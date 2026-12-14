@@ -89,14 +89,13 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 
 | Key | Action |
 | --- | --- |
-| `↑` `↓` / `j` `k` | Move |
-| `←` `→` / `h` `l` | Fold or unfold at a branch point. `←` elsewhere jumps up to the branch point |
+| `↑` `↓` | Move |
+| `←` `→` | Fold or unfold at a branch point. `←` elsewhere jumps up to the branch point |
 | `Enter` | Go to that point of the conversation |
-| `/` | Search message text and labels, and jump to the first match |
-| `n` / `N` | Next / previous match |
-| `L` | Label the message, or edit or remove its label |
-| `r` | Rename the session |
-| `Esc` / `q` | Clear the search, or go back |
+| Typing | Search, as in pi: the tree filters to messages whose text or label contains every typed word. `Backspace` edits the search |
+| `L` (Shift+L) | Label the message, or edit or remove its label |
+| `Ctrl+R` | Rename the session |
+| `Esc` | Clear the search, or go back |
 
 ### Moving around and branching
 

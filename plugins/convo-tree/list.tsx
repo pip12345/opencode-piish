@@ -6,6 +6,7 @@
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
+import type { KeyEvent } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
 /**
@@ -87,10 +88,14 @@ export function TreeList(props: {
   readonly onCollapsedChange: (next: Set<string>) => void
   readonly initialKey?: string
   /**
-   * Moves the selection to this row. Pass a new object for every move, so
-   * moving to the same row twice still counts as a move.
+   * Pi-style type-to-search: printable keys go to `onType` and Backspace to
+   * `onBackspace` instead of acting as shortcuts, so movement and folding use
+   * only the arrow keys. Without it, j/k/h/l, Space and q work as shortcuts.
    */
-  readonly focus?: { readonly key: string }
+  readonly search?: {
+    readonly onType: (text: string) => void
+    readonly onBackspace: () => void
+  }
   readonly onOpen: (node: TreeNode) => void
   readonly onBack: () => void
   /** Explains the selected row and what the keys do with it. */
@@ -111,10 +116,6 @@ export function TreeList(props: {
     flatten(props.roots, (key) => props.collapsed.has(key), props.linear ?? false),
   )
   const [selectedKey, setSelectedKey] = createSignal(props.initialKey)
-  createEffect(() => {
-    const focus = props.focus
-    if (focus) setSelectedKey(focus.key)
-  })
   const index = createMemo(() => {
     const i = rows().findIndex((row) => row.node.key === selectedKey())
     return i === -1 ? 0 : i
@@ -160,20 +161,23 @@ export function TreeList(props: {
     if (row && foldable(row)) setCollapsed(row.node.key, !props.collapsed.has(row.node.key))
   }
 
+  // Letter shortcuts only exist without type-to-search, where letters are free.
+  const letters = (keys: string, letterKeys: string) => (props.search ? keys : `${keys},${letterKeys}`)
+
   context.keymap.layer(() => ({
     // Above the built-in layers (which go up to about 100), so these keys act
     // on the list while it is shown.
     priority: 1000,
     commands: [
-      { bind: "up,k", run: () => selectIndex(index() - 1) },
-      { bind: "down,j", run: () => selectIndex(index() + 1) },
+      { bind: letters("up", "k"), run: () => selectIndex(index() - 1) },
+      { bind: letters("down", "j"), run: () => selectIndex(index() + 1) },
       { bind: "pageup,ctrl+u", run: () => selectIndex(index() - viewport()) },
       { bind: "pagedown,ctrl+d", run: () => selectIndex(index() + viewport()) },
       { bind: "home", run: () => selectIndex(0) },
       { bind: "end", run: () => selectIndex(rows().length - 1) },
-      { bind: "left,h", run: collapseOrParent },
-      { bind: "right,l", run: expandOrChild },
-      { bind: "space", run: toggle },
+      { bind: letters("left", "h"), run: collapseOrParent },
+      { bind: letters("right", "l"), run: expandOrChild },
+      ...(props.search ? [] : [{ bind: "space", run: toggle }]),
       {
         bind: "return",
         run: () => {
@@ -181,10 +185,28 @@ export function TreeList(props: {
           if (row) props.onOpen(row.node)
         },
       },
-      { bind: "escape,q", run: () => props.onBack() },
+      { bind: letters("escape", "q"), run: () => props.onBack() },
       ...(props.commands?.(selected()?.node) ?? []),
     ],
   }))
+
+  // Type-to-search reads raw keypresses: the keymap has no "any printable key"
+  // binding. Keys are ignored while a dialog is open (the keymap leaves its
+  // base mode then), so typing in a dialog doesn't also search.
+  const onKeypress = (event: KeyEvent) => {
+    const search = props.search
+    if (!search || context.keymap.mode.current() !== "base") return
+    if (event.name === "backspace") {
+      search.onBackspace()
+      return
+    }
+    if (event.ctrl || event.meta || event.option) return
+    const text = event.sequence
+    if (text.length !== 1 || text < " " || text === "\x7f") return
+    search.onType(text)
+  }
+  context.renderer.keyInput.on("keypress", onKeypress)
+  onCleanup(() => context.renderer.keyInput.off("keypress", onKeypress))
 
   // Many themes keep text colors neutral (the default theme's primary action
   // text is plain white), so the colored roles use the feedback and
