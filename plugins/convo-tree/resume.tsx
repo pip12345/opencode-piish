@@ -5,7 +5,8 @@
  * used last. /tree shows the forks themselves. Like pi, typing filters to
  * conversations whose title (or a fork's title) or group contains every
  * typed word. A conversation shows when one of its sessions is working or
- * finished while you were elsewhere (see activity.ts).
+ * finished while you were elsewhere (see activity.ts). Ctrl+D archives or
+ * deletes a whole conversation.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -21,7 +22,7 @@ import {
   type Family,
 } from "./sessions"
 import { errorMessage, renameSession } from "./actions"
-import { ACTIVITY_META, ACTIVITY_STATUS, createActivity } from "./activity"
+import { ACTIVITY_META, ACTIVITY_STATUS, createActivity, isWorking } from "./activity"
 import { autoSort, groupOf, setGroup, unsorted } from "./groups"
 import { isPending } from "./pending"
 
@@ -38,6 +39,8 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [filter, setFilter] = createSignal("")
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [sortingCount, setSortingCount] = createSignal(0)
+  // Where Esc goes. It becomes home if you remove the conversation you came from.
+  const [backTo, setBackTo] = createSignal<Destination>(props.back)
   const activity = createActivity(context)
   const familyActivity = (family: Family) => activity.among(family.members.map((s) => s.id))
   // Groups start folded. A group seen for the first time (on opening, or
@@ -240,7 +243,7 @@ export function ResumeView(props: { readonly back: Destination }) {
 
   const back = () => {
     if (filter()) setFilter("")
-    else context.ui.router.navigate(props.back)
+    else context.ui.router.navigate(backTo())
   }
 
   const NEW = { new: true } as const
@@ -274,6 +277,44 @@ export function ResumeView(props: { readonly back: Destination }) {
     } catch (error) {
       context.ui.toast.show({ title: "Changing the group failed", message: errorMessage(error), variant: "error" })
     }
+  }
+
+  /**
+   * Ctrl+D: archives or deletes a conversation with all of its branches.
+   * Archiving hides the sessions, and they can be restored. Deleting can't
+   * be undone, so it's the second choice.
+   */
+  const remove = async (family: Family) => {
+    const ids = family.members.map((s) => s.id)
+    const working = await Promise.all(ids.map((id) => isWorking(context, id)))
+    if (working.some(Boolean)) {
+      context.ui.toast.show({ message: "This conversation is still working. Stop it first.", variant: "error" })
+      return
+    }
+    const sessions = ids.length === 1 ? "its session" : `all ${ids.length} of its sessions (every branch)`
+    const choice = await context.ui.dialog.select<"archive" | "delete">({
+      title: `Remove "${oneLine(family.root.title ?? "Untitled", 40)}"?`,
+      options: [
+        { title: "Archive", value: "archive", description: `Hides ${sessions}. Can be restored.` },
+        { title: "Delete permanently", value: "delete", description: `Deletes ${sessions}. Can't be undone.` },
+      ],
+    })
+    if (!choice) return
+    try {
+      await Promise.all(
+        ids.map((sessionID) =>
+          choice === "archive"
+            ? context.client.session.update({ sessionID, archived: true })
+            : context.client.session.remove({ sessionID }),
+        ),
+      )
+    } catch (error) {
+      context.ui.toast.show({ title: "Removing failed", message: errorMessage(error), variant: "error" })
+    }
+    for (const id of ids) context.ui.tabs.close(id)
+    const from = backTo()
+    if (from.type === "session" && ids.includes(from.sessionID)) setBackTo({ type: "home" })
+    await load(false)
   }
 
   /** Ctrl+R on a group: renames it everywhere it's used. */
@@ -330,6 +371,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             ["type", "search"],
             ["ctrl+g", "group"],
             ["ctrl+r", "rename"],
+            ["ctrl+d", "remove"],
             ["esc", filter() ? "clear search" : "back"],
           ]}
           roots={roots()}
@@ -351,9 +393,17 @@ export function ResumeView(props: { readonly back: Destination }) {
               family.latest.id === family.root.id
                 ? "enter: open it"
                 : `enter: open where you left off, "${oneLine(family.latest.title ?? "Untitled", 40)}"`
-            return `${news}${where} · ctrl+g: group`
+            return `${news}${where} · ctrl+g: group · ctrl+d: remove`
           }}
           commands={(selected) => [
+            {
+              bind: "ctrl+d",
+              run: () => {
+                const family = selected ? familiesByKey().get(selected.key) : undefined
+                if (family) void remove(family)
+                else context.ui.toast.show({ message: "Select a conversation to remove." })
+              },
+            },
             {
               bind: "ctrl+g",
               run: () => {

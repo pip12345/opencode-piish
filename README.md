@@ -80,6 +80,7 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 | Typing | Search, as in pi: shows conversations whose title (or a branch's title) or group contains every typed word. `Backspace` edits the search |
 | `Ctrl+G` | Put the conversation in a group: an existing one, a new one, or none |
 | `Ctrl+R` | Rename the conversation, or on a group, rename the group |
+| `Ctrl+D` | Remove the conversation with all its branches: archive it (can be restored) or delete it permanently. You confirm first |
 | `Esc` | Clear the search, or go back |
 
 A conversation shows `working…` when a reply is running in it, and `✓ done` or `✗ failed` when one of its branches finished while you were elsewhere and you haven't looked since (see [Moving around and branching](#moving-around-and-branching)).
