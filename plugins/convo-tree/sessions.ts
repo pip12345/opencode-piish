@@ -249,6 +249,22 @@ export function linkFamily(loaded: ReadonlyMap<string, LoadedMember>): Map<strin
 }
 
 /**
+ * How many messages you sent in a conversation, over all its branches. Each
+ * message counts once: copies a fork shares with its source are counted in
+ * the source (see linkFamily).
+ */
+export async function countMessages(client: OpenCodeClient, members: readonly SessionInfo[]): Promise<number> {
+  const loaded = new Map(
+    await Promise.all(
+      members.map(async (session) => [session.id, loadedMember(session, await loadMessages(client, session))] as const),
+    ),
+  )
+  let count = 0
+  for (const member of linkFamily(loaded).values()) count += member.users.length
+  return count
+}
+
+/**
  * One entry in the message tree. A fork that has no messages of its own yet
  * is shown as an `empty` entry so it can still be opened and renamed.
  */

@@ -59,7 +59,7 @@ In OpenCode, every fork of a conversation is a separate session, and `/sessions`
 
 ### `/resume`
 
-Every conversation, grouped by project, and within a project by topic groups. Your current project comes first and starts expanded. Groups start folded. Groups and ungrouped conversations are listed together, most recently used first. Forks are folded into the conversation they came from, and the fork count is shown next to it. Enter opens whichever session of that conversation you used last.
+Every conversation, grouped by project, and within a project by topic groups. Your current project comes first and starts expanded. Groups start folded. Groups and ungrouped conversations are listed together, most recently used first. Forks are folded into the conversation they came from, and the fork count is shown next to it. Each conversation also shows how many messages you sent in it, over all its branches. The counts appear a moment after the list, since they need each session's history. After that they're cached until OpenCode restarts, and only conversations that changed are loaded again. Enter opens whichever session of that conversation you used last.
 
 ```
 ▾ pip  45

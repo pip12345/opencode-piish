@@ -5,8 +5,8 @@
  * used last. /tree shows the forks themselves. Like pi, typing filters to
  * conversations whose title (or a fork's title) or group contains every
  * typed word. A conversation shows when one of its sessions is working or
- * finished while you were elsewhere (see activity.ts). Ctrl+D archives or
- * deletes a whole conversation.
+ * finished while you were elsewhere (see activity.ts), and how many messages
+ * you sent in it. Ctrl+D archives or deletes a whole conversation.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -15,6 +15,7 @@ import { createMemo, createSignal, Match, Switch } from "solid-js"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import {
   buildFamilies,
+  countMessages,
   loadProjects,
   loadSessions,
   projectForDirectory,
@@ -28,6 +29,9 @@ import { isPending } from "./pending"
 
 type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
 
+/** Sessions loaded at once while counting messages. */
+const COUNT_PARALLEL = 6
+
 /** One auto-sort at a time per TUI, however often /resume is opened meanwhile. */
 let sorting = false
 
@@ -39,6 +43,9 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [filter, setFilter] = createSignal("")
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [sortingCount, setSortingCount] = createSignal(0)
+  // Messages per conversation, by first session ID. Counting needs every
+  // session's history, so it runs after the list is shown and fills in.
+  const [counts, setCounts] = createSignal<ReadonlyMap<string, number>>(new Map())
   // Where Esc goes. It becomes home if you remove the conversation you came from.
   const [backTo, setBackTo] = createSignal<Destination>(props.back)
   const activity = createActivity(context)
@@ -83,12 +90,33 @@ export function ResumeView(props: { readonly back: Destination }) {
       }
       setCollapsed(next)
       setState({ families, projects })
+      void countAll(families)
       if (first) void sortNew(families)
     } catch (error) {
       setState({ error: errorMessage(error) })
     }
   }
   void load(true)
+
+  /**
+   * Counts messages, most recently used conversations first, a few sessions
+   * at a time. Histories are cached (see loadMessages), so after the first
+   * time only conversations that changed are loaded again.
+   */
+  const countAll = async (families: readonly Family[]) => {
+    const queue = [...families].sort((a, b) => b.lastActive - a.lastActive)
+    const worker = async () => {
+      for (let family = queue.shift(); family; family = queue.shift()) {
+        try {
+          const count = await countMessages(context.client, family.members)
+          setCounts(new Map(counts()).set(family.root.id, count))
+        } catch {
+          // A conversation that can't be loaded just shows no count.
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: COUNT_PARALLEL }, worker))
+  }
 
   /** Files conversations that aren't in a group yet, then shows the result. */
   const sortNew = async (families: readonly Family[]) => {
@@ -153,13 +181,18 @@ export function ResumeView(props: { readonly back: Destination }) {
 
     const conversationNode = (family: Family): TreeNode => {
       const forks = family.members.length - 1
+      const count = counts().get(family.root.id)
       return {
         key: `c:${family.root.id}`,
         label: [{ text: oneLine(family.root.title ?? "Untitled"), tone: "base" }],
         meta: [
           ...familyActivity(family).flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
           ...(forks ? [{ text: `⑂ ${forks}`, tone: "branch", bold: true } as const, { text: "  " }] : []),
-          { text: timeAgo(family.lastActive), tone: "muted" },
+          // Padded so counts and ages line up down the list.
+          ...(count !== undefined
+            ? [{ text: `${String(count).padStart(4)} msg${count === 1 ? " " : "s"}  `, tone: "muted" } as const]
+            : []),
+          { text: timeAgo(family.lastActive).padStart(7), tone: "muted" },
         ],
       }
     }
@@ -188,7 +221,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             ],
             meta: [
               ...news.flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
-              { text: timeAgo(latest(members)), tone: "muted" },
+              { text: timeAgo(latest(members)).padStart(7), tone: "muted" },
             ],
             children: [...members].sort((a, b) => b.lastActive - a.lastActive).map(conversationNode),
           },
