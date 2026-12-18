@@ -22,7 +22,7 @@ Each plugin and skill is independent. Install the ones you want.
 Clone the repo anywhere:
 
 ```sh
-git clone https://github.com/<you>/opencode-piish.git ~/opencode-piish
+git clone https://github.com/pip12345/opencode-piish.git ~/opencode-piish
 ```
 
 Copy the plugins and skills into your OpenCode config folder (`~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`):
