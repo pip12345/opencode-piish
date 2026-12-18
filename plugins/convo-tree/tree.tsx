@@ -6,6 +6,7 @@
  * the line, and messages can carry labels. Like pi, typing filters the tree to
  * messages whose text or label contains every typed word. A branch that is
  * working, or finished while you were elsewhere, says so on its last message.
+ * Ctrl+D cuts a branch from a message onward.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -16,13 +17,14 @@ import { moveTo, renameSession, errorMessage, type Destination as MoveDestinatio
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, settlePending } from "./pending"
 import {
-  forkAnchor,
+  linkFamily,
+  loadedMember,
   loadMessages,
   loadSessions,
-  memberMessages,
   messageTree,
   pathTo,
   rootOf,
+  type LoadedMember,
   type MemberMessages,
   type TreeItem,
   type UserMessage,
@@ -72,12 +74,13 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       if (!current) throw new Error("This session is not a top-level conversation.")
       const root = rootOf(current, byID)
       const family = sessions.filter((s) => rootOf(s, byID).id === root.id)
-      const members = new Map<string, MemberMessages>()
+      const raw = new Map<string, LoadedMember>()
       await Promise.all(
         family.map(async (session) => {
-          members.set(session.id, memberMessages(session, await loadMessages(context.client, session)))
+          raw.set(session.id, loadedMember(session, await loadMessages(context.client, session)))
         }),
       )
+      const members = linkFamily(raw)
       // Pending branches left behind without a message (for example when the
       // TUI closed before they could be cleaned up) are removed here.
       for (const session of family) {
@@ -266,7 +269,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       (m) =>
         m.session.fork?.sessionID === owner.session.id &&
         m.users.length === 0 &&
-        forkAnchor(owner, m.session) === target.message.id,
+        m.anchor === target.message.id,
     )
     if (empty) return toSession(empty.session.id)
     return {
@@ -322,6 +325,60 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       }
     }
     await moveTo(context, { fromID: props.sessionID, keepFrom: leavingWorking, destination, summary })
+  }
+
+  // ---- Cutting ----
+
+  /**
+   * Removes a message and everything after it from the session that owns
+   * it, with OpenCode's revert. Other branches keep their own copies of what
+   * was cut, and the tree then shows those copies as theirs (see
+   * MemberMessages). Optionally also rolls back the files the model edited
+   * from that message on.
+   */
+  const cut = async (row: Row | undefined) => {
+    const target = row?.target
+    if (target?.kind !== "message" || row?.compaction) {
+      context.ui.toast.show({ message: "Select one of your messages to cut from." })
+      return
+    }
+    const owner = target.owner
+    if (await isWorking(context, owner.id)) {
+      context.ui.toast.show({ message: "That branch is still working. Stop it first.", variant: "error" })
+      return
+    }
+    const users = loaded()?.members.get(owner.id)?.users ?? []
+    const count = users.length - users.findIndex((u) => u.id === target.message.id)
+    const messages = `${count} message${count === 1 ? "" : "s"}`
+    const choice = await context.ui.dialog.select<"cut" | "files">({
+      title: `Cut from "${oneLine(target.message.text, 40)}" onward?`,
+      options: [
+        {
+          title: `Cut ${messages}`,
+          value: "cut",
+          description: "With their replies. Other branches keep their own copies.",
+        },
+        {
+          title: `Cut ${messages} and undo file changes`,
+          value: "files",
+          description: "Also roll back files the model edited from here on.",
+        },
+      ],
+    })
+    if (!choice) return
+    try {
+      await context.client.session.revert.stage({
+        sessionID: owner.id,
+        messageID: target.message.id,
+        files: choice === "files",
+      })
+      await context.client.session.revert.commit({ sessionID: owner.id })
+    } catch (error) {
+      await context.client.session.revert.clear({ sessionID: owner.id }).catch(() => undefined)
+      context.ui.toast.show({ title: "Cut failed", message: errorMessage(error), variant: "error" })
+      return
+    }
+    await load()
   }
 
   // ---- Labels ----
@@ -408,6 +465,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
             ["type", "search"],
             ["L", "label"],
             ["ctrl+r", "rename"],
+            ["ctrl+d", "cut from here"],
             ["esc", query() ? "clear search" : "back"],
           ]}
           roots={model().roots}
@@ -428,6 +486,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           }}
           commands={(selected) => [
             { bind: "shift+l", run: () => void editLabel(selected ? model().rows.get(selected.key)?.target : undefined) },
+            { bind: "ctrl+d", run: () => void cut(selected ? model().rows.get(selected.key) : undefined) },
             {
               bind: "ctrl+r",
               run: async () => {

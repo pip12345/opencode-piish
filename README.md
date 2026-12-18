@@ -113,6 +113,7 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 | Typing | Search, as in pi: the tree filters to messages whose text or label contains every typed word. `Backspace` edits the search |
 | `L` (Shift+L) | Label the message, or edit or remove its label |
 | `Ctrl+R` | Rename the session |
+| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)) |
 | `Esc` | Clear the search, or go back |
 
 ### Moving around and branching
@@ -131,6 +132,17 @@ When the move leaves part of your current path behind, you're asked what to do w
 3. **Summarize with custom focus**: the same, plus your own instructions for what the summary should keep.
 
 The summary is written by the session's model, and its token cost counts toward the session you leave.
+
+### Cutting
+
+`Ctrl+D` on a message removes it and everything after it from its branch, after you confirm. This uses OpenCode's revert, the same mechanism as its undo, so the session stays and only the end of it goes. You choose between keeping your files as they are and also rolling back files the model edited from that message on. A branch that is still working can't be cut. Stop it first.
+
+Other branches are never touched. A branch made from a point after the cut has its own copy of the history up to that point, so it keeps those messages, and `/tree` then shows them as part of that branch:
+
+```
+before:  A ─ B ─ C ─ D          after cutting at B:  A
+                 └─ ⑂ X                              └─ ⑂ B ─ C ─ X
+```
 
 Labels are stored in the metadata of the session that owns the message, so they show up wherever that conversation is opened.
 

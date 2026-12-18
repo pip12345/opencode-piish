@@ -172,8 +172,8 @@ export function TreeList(props: {
     commands: [
       { bind: letters("up", "k"), run: () => selectIndex(index() - 1) },
       { bind: letters("down", "j"), run: () => selectIndex(index() + 1) },
-      { bind: "pageup,ctrl+u", run: () => selectIndex(index() - viewport()) },
-      { bind: "pagedown,ctrl+d", run: () => selectIndex(index() + viewport()) },
+      { bind: "pageup", run: () => selectIndex(index() - viewport()) },
+      { bind: "pagedown", run: () => selectIndex(index() + viewport()) },
       { bind: "home", run: () => selectIndex(0) },
       { bind: "end", run: () => selectIndex(rows().length - 1) },
       { bind: letters("left", "h"), run: collapseOrParent },

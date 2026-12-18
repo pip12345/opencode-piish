@@ -161,45 +161,91 @@ export type UserMessage = {
 /** A point where a session's history was replaced by a summary. */
 export type Compaction = { readonly id: string; readonly created: number }
 
-/** One family member's messages, split into what it copied and what it added. */
-export type MemberMessages = {
+/** One session's messages as loaded, before its family is known (see linkFamily). */
+export type LoadedMember = {
   readonly session: SessionInfo
-  /** Index of each message in the session, copied history included, for locating fork boundaries. */
-  readonly position: ReadonlyMap<string, number>
-  /** The session's own user messages, not the copied ones. */
-  readonly users: readonly UserMessage[]
+  /** User messages copied from the source when the session was forked, oldest first. */
+  readonly copied: readonly UserMessage[]
+  /** User messages added in this session. */
+  readonly own: readonly UserMessage[]
   /** The session's own completed compactions. */
   readonly compactions: readonly Compaction[]
 }
 
-export function memberMessages(session: SessionInfo, all: readonly SlimMessage[]): MemberMessages {
+/**
+ * A family member as the tree shows it.
+ *
+ * A fork starts with copies of its source's history. While the source still
+ * has those messages, the tree shows them once, in the source, and the fork
+ * continues from the last of them: its anchor. Messages cut from the source
+ * (see the cut in tree.tsx) survive in the fork's copy, so the fork shows
+ * those copies itself, before its own messages.
+ */
+export type MemberMessages = {
+  readonly session: SessionInfo
+  /** The user messages the tree shows for this session: copies its source no longer has, then its own. */
+  readonly users: readonly UserMessage[]
+  readonly compactions: readonly Compaction[]
+  /**
+   * The message, in this session's source or further up, that this session
+   * continues from. Undefined when it continues from the very top, and for
+   * the conversation's first session.
+   */
+  readonly anchor: string | undefined
+}
+
+export function loadedMember(session: SessionInfo, all: readonly SlimMessage[]): LoadedMember {
+  const users = (messages: readonly SlimMessage[]) =>
+    messages.flatMap((m) =>
+      m.type === "user" ? [{ id: m.id, text: m.text ?? "", sessionID: session.id, created: m.created }] : [],
+    )
+  // Copied messages keep their original creation time, so they are the ones
+  // older than the session itself.
+  const copied = all.filter((m) => m.created < session.time.created)
   const own = all.filter((m) => m.created >= session.time.created)
-  const users = own.flatMap((m) =>
-    m.type === "user" ? [{ id: m.id, text: m.text ?? "", sessionID: session.id, created: m.created }] : [],
-  )
   const compactions = own.flatMap((m) =>
     m.type === "compaction" && m.status === "completed" ? [{ id: m.id, created: m.created }] : [],
   )
-  return { session, position: new Map(all.map((m, i) => [m.id, i])), users, compactions }
+  return { session, copied: users(copied), own: users(own), compactions }
 }
 
 /**
- * Where a fork leaves its source: the source's last own user message whose
- * turn the fork keeps. `undefined` means the fork keeps none of the source's
- * own user messages, for example when it was forked inside history the source
- * itself had copied.
+ * Works out what each session of a family shows, sources before forks (see
+ * MemberMessages). A copy is matched to its original by creation time and
+ * text, since copies get new IDs. The fork shares the longest run of its
+ * copied history that is still, in order, at the start of its source's path.
+ * A fork whose source isn't in the family shows its whole copied history.
  */
-export function forkAnchor(source: MemberMessages, fork: SessionInfo): string | undefined {
-  const boundary = fork.fork?.boundary
-  if (!boundary) return undefined
-  const index = source.position.get(boundary.messageID)
-  if (index === undefined) return undefined
-  const cutoff = boundary.type === "before" ? index : index + 1
-  let anchor: string | undefined
-  for (const user of source.users) {
-    if ((source.position.get(user.id) ?? Infinity) < cutoff) anchor = user.id
+export function linkFamily(loaded: ReadonlyMap<string, LoadedMember>): Map<string, MemberMessages> {
+  const linked = new Map<string, MemberMessages>()
+  const paths = new Map<string, readonly UserMessage[]>()
+  const same = (a: UserMessage, b: UserMessage) => a.created === b.created && a.text === b.text
+
+  const link = (member: LoadedMember, visiting: Set<string>): readonly UserMessage[] => {
+    const id = member.session.id
+    const done = paths.get(id)
+    if (done) return done
+    visiting.add(id)
+    const sourceID = member.session.fork?.sessionID
+    const source = sourceID && !visiting.has(sourceID) ? loaded.get(sourceID) : undefined
+    const sourcePath = source ? link(source, visiting) : []
+    let shared = 0
+    while (
+      shared < member.copied.length &&
+      shared < sourcePath.length &&
+      same(member.copied[shared], sourcePath[shared])
+    ) {
+      shared++
+    }
+    const users = [...member.copied.slice(shared), ...member.own]
+    const anchor = shared > 0 ? sourcePath[shared - 1].id : undefined
+    linked.set(id, { session: member.session, users, compactions: member.compactions, anchor })
+    const path = [...sourcePath.slice(0, shared), ...users]
+    paths.set(id, path)
+    return path
   }
-  return anchor
+  for (const member of loaded.values()) link(member, new Set())
+  return linked
 }
 
 /**
@@ -230,20 +276,9 @@ export type TreeItem =
  * entry's children are what came next, so an entry has several children only
  * where the conversation branched. Children are ordered oldest first.
  * Compactions sit in the line between the messages they came between.
- *
- * A session's first own entry continues from where the session was forked:
- * its fork anchor in the source session. A fork that keeps none of its
- * source's own messages continues from wherever the source itself began.
+ * A session's first entry continues from its anchor (see MemberMessages).
  */
 export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeItem[] {
-  const startOf = (session: SessionInfo, seen: Set<string>): string | undefined => {
-    if (!session.fork || seen.has(session.id)) return undefined
-    seen.add(session.id)
-    const source = members.get(session.fork.sessionID)
-    if (!source) return undefined
-    return forkAnchor(source, session) ?? startOf(source.session, seen)
-  }
-
   // Entries waiting under the entry they follow (by ID); `undefined` is the top.
   type Entry = (
     | { kind: "message"; owner: SessionInfo; message: UserMessage; forkStart: boolean }
@@ -257,7 +292,7 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
     const session = member.session
     if (member.users.length === 0 && member.compactions.length === 0) {
       if (session.fork) {
-        add(startOf(session, new Set()), { kind: "empty", session, id: session.id, time: session.time.created })
+        add(member.anchor, { kind: "empty", session, id: session.id, time: session.time.created })
       }
       continue
     }
@@ -265,7 +300,7 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
       ...member.users.map((message) => ({ created: message.created, message })),
       ...member.compactions.map((compaction) => ({ created: compaction.created, compaction })),
     ].sort((a, b) => a.created - b.created)
-    let previous = startOf(session, new Set())
+    let previous = member.anchor
     let lastUser: UserMessage | undefined
     let firstMessage = true
     for (const step of line) {
@@ -311,36 +346,28 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
 
 /**
  * The user messages a session's conversation consists of, oldest first:
- * the kept part of each ancestor, then the session's own messages. With
+ * its source's path up to its anchor, then the session's own part. With
  * `before`, the session's own part stops before that message.
  */
 export function pathTo(
   sessionID: string,
   members: ReadonlyMap<string, MemberMessages>,
   before?: string,
+  seen = new Set<string>(),
 ): UserMessage[] {
-  const chain: MemberMessages[] = []
-  const seen = new Set<string>()
-  let current = members.get(sessionID)
-  while (current && !seen.has(current.session.id)) {
-    seen.add(current.session.id)
-    chain.unshift(current)
-    const source = current.session.fork?.sessionID
-    current = source ? members.get(source) : undefined
+  const member = members.get(sessionID)
+  if (!member || seen.has(sessionID)) return []
+  seen.add(sessionID)
+  const sourceID = member.session.fork?.sessionID
+  let prefix: UserMessage[] = []
+  if (sourceID && member.anchor !== undefined) {
+    const sourcePath = pathTo(sourceID, members, undefined, seen)
+    prefix = sourcePath.slice(0, sourcePath.findIndex((u) => u.id === member.anchor) + 1)
   }
-  const path: UserMessage[] = []
-  chain.forEach((member, i) => {
-    const next = chain[i + 1]
-    let users = member.users
-    if (next) {
-      const anchor = forkAnchor(member, next.session)
-      const end = anchor === undefined ? 0 : users.findIndex((u) => u.id === anchor) + 1
-      users = users.slice(0, end)
-    } else if (before !== undefined) {
-      const end = users.findIndex((u) => u.id === before)
-      users = end === -1 ? users : users.slice(0, end)
-    }
-    path.push(...users)
-  })
-  return path
+  let users = member.users
+  if (before !== undefined) {
+    const end = users.findIndex((u) => u.id === before)
+    if (end !== -1) users = users.slice(0, end)
+  }
+  return [...prefix, ...users]
 }
