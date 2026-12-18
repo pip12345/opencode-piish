@@ -1,7 +1,9 @@
 /**
  * /resume: every conversation, grouped by project. Forks are folded into
  * their conversation (see sessions.ts), and Enter opens whichever session of
- * the conversation was used last. /tree shows the forks themselves.
+ * the conversation was used last. /tree shows the forks themselves. Like
+ * pi, typing filters to conversations whose title (or a fork's title)
+ * contains every typed word.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -76,9 +78,12 @@ export function ResumeView(props: { readonly back: Destination }) {
   const roots = createMemo((): TreeNode[] => {
     const value = loaded()
     if (!value) return []
-    const query = filter().toLowerCase()
+    const tokens = filter().toLowerCase().split(/\s+/).filter(Boolean)
     const matches = (family: Family) =>
-      !query || family.members.some((s) => (s.title ?? "").toLowerCase().includes(query))
+      family.members.some((s) => {
+        const title = (s.title ?? "").toLowerCase()
+        return tokens.every((token) => title.includes(token))
+      })
     const current = currentProjectID(value.projects)
     const projects = new Map(value.projects.map((p) => [p.id, p]))
 
@@ -122,6 +127,8 @@ export function ResumeView(props: { readonly back: Destination }) {
       })
   })
 
+  const familyCount = createMemo(() => roots().reduce((n, project) => n + (project.children?.length ?? 0), 0))
+
   // While filtering, every project with a match is shown expanded.
   const effectiveCollapsed = createMemo(() => (filter() ? new Set<string>() : collapsed()))
 
@@ -158,24 +165,35 @@ export function ResumeView(props: { readonly back: Destination }) {
           title={[
             { text: "Resume", tone: "accent", bold: true },
             ...(filter()
-              ? [{ text: "  filter: ", tone: "muted" } as const, { text: filter(), tone: "accent" } as const]
+              ? [
+                  { text: "   search: ", tone: "muted" } as const,
+                  { text: filter(), tone: "accent", bold: true } as const,
+                  {
+                    text: `  ${familyCount()} conversation${familyCount() === 1 ? "" : "s"}`,
+                    tone: "muted",
+                  } as const,
+                ]
               : []),
           ]}
           hints={[
             ["↑↓", "move"],
             ["←→", "fold"],
             ["enter", "open"],
-            ["r", "rename"],
-            ["/", "filter"],
-            ["esc", filter() ? "clear filter" : "back"],
+            ["type", "search titles"],
+            ["ctrl+r", "rename"],
+            ["esc", filter() ? "clear search" : "back"],
           ]}
           roots={roots()}
           collapsed={effectiveCollapsed()}
           onCollapsedChange={setCollapsed}
           onOpen={open}
           onBack={back}
+          search={{
+            onType: (text) => setFilter(filter() + text),
+            onBackspace: () => setFilter(filter().slice(0, -1)),
+          }}
           status={(selected) => {
-            if (!selected) return ""
+            if (!selected) return filter() ? `No titles match "${filter()}" · esc: clear search` : ""
             const family = familiesByKey().get(selected.key)
             if (!family) return "Project · enter: fold or unfold"
             if (family.latest.id === family.root.id) return "Conversation · enter: open it"
@@ -183,18 +201,7 @@ export function ResumeView(props: { readonly back: Destination }) {
           }}
           commands={(selected) => [
             {
-              bind: "/",
-              run: async () => {
-                const value = await context.ui.dialog.prompt({
-                  title: "Filter conversations",
-                  placeholder: "Part of a title",
-                  value: filter(),
-                })
-                if (value !== undefined) setFilter(value.trim())
-              },
-            },
-            {
-              bind: "r",
+              bind: "ctrl+r",
               run: async () => {
                 const family = selected ? familiesByKey().get(selected.key) : undefined
                 if (!family) return

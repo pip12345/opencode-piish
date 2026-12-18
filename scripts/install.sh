@@ -1,34 +1,41 @@
 #!/usr/bin/env sh
-# Copies plugins from this repo into the OpenCode config folder
-# (~/.config/opencode, or $XDG_CONFIG_HOME/opencode).
+# Copies plugins and skills from this repo into the OpenCode config folder
+# (~/.config/opencode, or $XDG_CONFIG_HOME/opencode). Plugins go to
+# <config>/<name>, skills to <config>/skills/<name>.
 #
-#   scripts/install.sh                 all plugins
-#   scripts/install.sh convo-tree ...  only these
+#   scripts/install.sh                 everything
+#   scripts/install.sh convo-tree ...  only these plugins or skills
 #
-# Each plugin is copied next to its destination first and then swapped in
+# Each folder is copied next to its destination first and then swapped in
 # with a rename, so a running OpenCode never loads a half-copied plugin.
 set -eu
 
-dest="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ "$#" -eq 0 ]; then
-  set -- $(cd "$repo/plugins" && ls -d */ | tr -d /)
+  set -- $(cd "$repo/plugins" && ls -d */ | tr -d /) $(cd "$repo/skills" && ls -d */ | tr -d /)
 fi
 
-mkdir -p "$dest"
+install_dir() { # source, destination
+  staging="$(dirname "$2")/.$(basename "$2").installing"
+  previous="$(dirname "$2")/.$(basename "$2").previous"
+  mkdir -p "$(dirname "$2")"
+  rm -rf "$staging" "$previous"
+  cp -R "$1" "$staging"
+  if [ -e "$2" ]; then mv "$2" "$previous"; fi
+  mv "$staging" "$2"
+  rm -rf "$previous"
+  echo "installed $(basename "$2") -> $2"
+}
+
 for name in "$@"; do
-  src="$repo/plugins/$name"
-  if [ ! -d "$src" ]; then
-    echo "No plugin named '$name' in $repo/plugins" >&2
+  if [ -d "$repo/plugins/$name" ]; then
+    install_dir "$repo/plugins/$name" "$config/$name"
+  elif [ -d "$repo/skills/$name" ]; then
+    install_dir "$repo/skills/$name" "$config/skills/$name"
+  else
+    echo "No plugin or skill named '$name' in $repo" >&2
     exit 1
   fi
-  staging="$dest/.$name.installing"
-  previous="$dest/.$name.previous"
-  rm -rf "$staging" "$previous"
-  cp -R "$src" "$staging"
-  if [ -e "$dest/$name" ]; then mv "$dest/$name" "$previous"; fi
-  mv "$staging" "$dest/$name"
-  rm -rf "$previous"
-  echo "installed $name -> $dest/$name"
 done

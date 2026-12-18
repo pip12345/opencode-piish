@@ -1,8 +1,8 @@
 # opencode-piish
 
-Pi-flavored plugins for [OpenCode](https://opencode.ai) V2. They bring a few things over from the [pi coding agent](https://pi.dev) that OpenCode doesn't do the same way: a conversation tree with branch summaries, a pi-style `/resume`, focused compaction, a context/quota footer, and an Esc key that interrupts without taking your message back.
+Pi-flavored plugins and a skill for [OpenCode](https://opencode.ai) V2. They bring a few things over from the [pi coding agent](https://pi.dev) that OpenCode doesn't do the same way: a conversation tree with branch summaries, a pi-style `/resume`, focused compaction, a context/quota footer, and an Esc key that interrupts without taking your message back.
 
-Each plugin is independent. Install the ones you want.
+Each plugin and skill is independent. Install the ones you want.
 
 | Plugin | Adds |
 | --- | --- |
@@ -10,6 +10,7 @@ Each plugin is independent. Install the ones you want.
 | [handoff](#handoff) | `/handoff <instructions>`: compact the session with the summary focused on what comes next |
 | [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
 | [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
+| [find-session](#find-session) (skill) | Ask the agent to find a past conversation by what was said in it |
 
 ## Requirements
 
@@ -24,15 +25,15 @@ Clone the repo anywhere:
 git clone https://github.com/<you>/opencode-piish.git ~/opencode-piish
 ```
 
-Copy the plugins into your OpenCode config folder (`~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`):
+Copy the plugins and skills into your OpenCode config folder (`~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`):
 
 ```sh
 cd ~/opencode-piish
-scripts/install.sh                 # all plugins
+scripts/install.sh                 # everything
 scripts/install.sh convo-tree      # or only the ones you name
 ```
 
-Run it again after pulling updates. It swaps each plugin folder in one step, so a running OpenCode never picks up a half-copied plugin.
+Run it again after pulling updates. It swaps each folder in one step, so a running OpenCode never picks up a half-copied plugin. Skills go to `skills/` in the config folder, where OpenCode finds them without any config.
 
 Then tell OpenCode about them. Paths are relative to the config folder. Plugins that only change the terminal UI go in `~/.config/opencode/cli.json`:
 
@@ -62,12 +63,14 @@ Every conversation, grouped by project. Your current project comes first and sta
 
 | Key | Action |
 | --- | --- |
-| `↑` `↓` / `j` `k` | Move |
-| `←` `→` / `h` `l` | Fold or unfold a project |
+| `↑` `↓` | Move |
+| `←` `→` | Fold or unfold a project |
 | `Enter` | Open the conversation where you left off |
-| `r` | Rename |
-| `/` | Filter by title |
-| `Esc` / `q` | Clear the filter, or go back |
+| Typing | Search, as in pi: shows conversations whose title (or a branch's title) contains every typed word. `Backspace` edits the search |
+| `Ctrl+R` | Rename |
+| `Esc` | Clear the search, or go back |
+
+To find a conversation by what was said in it rather than its title, ask the agent, with the [find-session](#find-session) skill installed.
 
 ### `/tree`
 
@@ -146,6 +149,14 @@ ctx ━━━━━━━─── 184k/272k   anthropic 5h ━━━━──�
 - **ctx**: tokens in the current context window, out of the selected model's limit. It counts the same way as OpenCode's own footer.
 - **Quota**: usage windows for the provider of the current model, with time until reset. This part needs `@slkiser/opencode-quota`, which does the fetching. ctx-bar only reads its latest snapshot.
 
+## find-session
+
+A skill, so it's for the agent rather than a command. Ask something like "find the convo where we talked about SELinux volume mounts", and the agent runs the skill's search script and reports matching sessions with their titles, IDs, dates, and snippets.
+
+The script reads every top-level session in every project through `opencode api` (read only). It searches your messages, the replies and compaction summaries, and skips tool output. A session matches when all search terms appear in it. Across about 50 sessions a search takes under 2 seconds.
+
+Requires Python 3.
+
 ## Development
 
 ```sh
@@ -156,7 +167,9 @@ npm run typecheck
 `npm install` only fetches type definitions and TypeScript. The plugins themselves have no dependencies: OpenCode provides `@opencode/plugin`, Solid, and OpenTUI at runtime.
 
 ```
-scripts/install.sh copy plugins into the OpenCode config folder
+scripts/install.sh copy plugins and skills into the OpenCode config folder
+skills/
+  find-session/    search session contents (SKILL.md + scripts/search.py)
 plugins/
   convo-tree/      /resume and /tree
   ctx-bar/         footer bars
