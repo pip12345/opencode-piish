@@ -204,7 +204,7 @@ def check_resume(t: Checks) -> None:
         return
     t.check("/resume lists a project", tui.wait_for(r"^\s+[▾▸] ", 5))
     tui.press(*"zqxjzqxj")
-    t.check("/resume reports no match", tui.wait_for(r'No titles match "zqxjzqxj"', 5))
+    t.check("/resume reports no match", tui.wait_for(r'No conversations match "zqxjzqxj"', 5))
     tui.press("@esc")
     t.check("Esc clears the search", tui.wait_gone(r"search: ", 5))
     tui.press("@esc")

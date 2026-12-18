@@ -28,8 +28,14 @@ export type Family = {
   readonly lastActive: number
 }
 
+/**
+ * When the session was last used: made, run or viewed. `time.updated` would
+ * be simpler, but the server also bumps it for metadata changes, so filing a
+ * conversation in a group (or labeling a message) would move it to the top.
+ */
 export function lastActive(session: SessionInfo): number {
-  return Math.max(session.time.updated, session.time.viewed ?? 0)
+  const { created, busy, idle, viewed } = session.time
+  return Math.max(created, busy ?? 0, idle ?? 0, viewed ?? 0)
 }
 
 /** Every non-archived top-level session (roots and forks) in every project. */

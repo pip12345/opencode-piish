@@ -6,7 +6,7 @@ Each plugin and skill is independent. Install the ones you want.
 
 | Plugin | Adds |
 | --- | --- |
-| [convo-tree](#convo-tree) | `/resume` and `/tree`: browse conversations by project, see a conversation's branches as a tree, and branch off with a summary of where you were |
+| [convo-tree](#convo-tree) | `/resume` and `/tree`: browse conversations by project and topic, see a conversation's branches as a tree, and branch off with a summary of where you were |
 | [handoff](#handoff) | `/handoff <instructions>`: compact the session with the summary focused on what comes next |
 | [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
 | [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
@@ -59,15 +59,27 @@ In OpenCode, every fork of a conversation is a separate session, and `/sessions`
 
 ### `/resume`
 
-Every conversation, grouped by project. Your current project comes first and starts expanded. Forks are folded into the conversation they came from, and the fork count is shown next to it. Enter opens whichever session of that conversation you used last.
+Every conversation, grouped by project, and within a project by topic groups. Your current project comes first and starts expanded. Groups start folded. Groups and ungrouped conversations are listed together, most recently used first. Forks are folded into the conversation they came from, and the fork count is shown next to it. Enter opens whichever session of that conversation you used last.
+
+```
+▾ pip  45
+├─ ▸ OpenCode  7
+├─ ▸ Linux desktop  6
+├─ ▸ Containers  9
+├─ New conversation that isn't sorted yet
+└─ ▸ Cars  2
+```
+
+**Groups sort themselves.** When `/resume` opens, conversations that aren't in a group yet are sorted into groups by the model selected in your prompt, in one short request with their titles and the existing group names. It reuses existing groups and makes new ones when nothing fits. A conversation without a title waits until it has one. To fix a choice, put the conversation in another group with `Ctrl+G`. Picking "No group" there keeps it out of groups for good, so it isn't sorted again.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` | Move |
-| `←` `→` | Fold or unfold a project |
+| `←` `→` | Fold or unfold a project or group |
 | `Enter` | Open the conversation where you left off |
-| Typing | Search, as in pi: shows conversations whose title (or a branch's title) contains every typed word. `Backspace` edits the search |
-| `Ctrl+R` | Rename |
+| Typing | Search, as in pi: shows conversations whose title (or a branch's title) or group contains every typed word. `Backspace` edits the search |
+| `Ctrl+G` | Put the conversation in a group: an existing one, a new one, or none |
+| `Ctrl+R` | Rename the conversation, or on a group, rename the group |
 | `Esc` | Clear the search, or go back |
 
 A conversation shows `working…` when a reply is running in it, and `✓ done` or `✗ failed` when one of its branches finished while you were elsewhere and you haven't looked since (see [Moving around and branching](#moving-around-and-branching)).
@@ -122,7 +134,7 @@ The summary is written by the session's model, and its token cost counts toward 
 
 Labels are stored in the metadata of the session that owns the message, so they show up wherever that conversation is opened.
 
-Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries a "pending" mark in its session metadata and the conversation's own title until its first message, and convo-tree leaves it out of `/tree` and `/resume`. OpenCode's own `/sessions` list does show it while you're there. Apart from labels, that mark is the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation.
+Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries a "pending" mark in its session metadata and the conversation's own title until its first message, and convo-tree leaves it out of `/tree` and `/resume`. OpenCode's own `/sessions` list does show it while you're there. Apart from labels and groups, that mark is the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation.
 
 ## handoff
 
