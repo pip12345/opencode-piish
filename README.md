@@ -70,6 +70,8 @@ Every conversation, grouped by project. Your current project comes first and sta
 | `Ctrl+R` | Rename |
 | `Esc` | Clear the search, or go back |
 
+A conversation shows `working…` when a reply is running in it, and `✓ done` or `✗ failed` when one of its branches finished while you were elsewhere and you haven't looked since (see [Moving around and branching](#moving-around-and-branching)).
+
 To find a conversation by what was said in it rather than its title, ask the agent, with the [find-session](#find-session) skill installed.
 
 ### `/tree`
@@ -170,6 +172,7 @@ npm run typecheck
 
 ```
 scripts/install.sh copy plugins and skills into the OpenCode config folder
+scripts/tui-test.py check the convo-tree views in a real TUI
 skills/
   find-session/    search session contents (SKILL.md + scripts/search.py)
 plugins/
@@ -178,6 +181,20 @@ plugins/
   esc-interrupt/   one-press Esc
   handoff/         /handoff (index.ts is the server part, tui.tsx the TUI part)
 ```
+
+### Testing in the TUI
+
+`scripts/tui-test.py` runs OpenCode's TUI in a pseudo-terminal and checks the convo-tree views on screen. It needs Python 3 and [pyte](https://github.com/selectel/pyte), the installed plugins, and the session ID of a conversation to open:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pyte
+scripts/install.sh convo-tree
+.venv/bin/python scripts/tui-test.py <session-id>
+```
+
+By default it only opens `/tree` and `/resume` and searches them, so any session is safe to use. `--switch TEXT` also switches to the `/tree` row matching `TEXT`, which really moves that session's tab, so use a test conversation for it. `--drive` runs your own key steps and prints the screen (see the script's help).
+
+### Layout
 
 Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and, for handoff, `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step.
 

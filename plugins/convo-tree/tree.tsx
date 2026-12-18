@@ -10,8 +10,8 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
-import { createMemo, createSignal, Match, onCleanup, Switch } from "solid-js"
-import { ACTIVITY_EVENTS, activityOf, isWorking, type Activity } from "./activity"
+import { createMemo, createSignal, Match, Switch } from "solid-js"
+import { ACTIVITY_META, ACTIVITY_STATUS, createActivity, isWorking, type Activity } from "./activity"
 import { moveTo, renameSession, errorMessage, type Destination as MoveDestination, type MoveRequest } from "./actions"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, settlePending } from "./pending"
@@ -56,42 +56,13 @@ type Row = {
   readonly activity?: Activity
 }
 
-const ACTIVITY_META: Record<Activity, Segment> = {
-  working: { text: "working…", tone: "accent" },
-  done: { text: "✓ done", tone: "here", bold: true },
-  failed: { text: "✗ failed", tone: "error", bold: true },
-}
-
-const ACTIVITY_STATUS: Record<Activity, string> = {
-  working: "Still working",
-  done: "Finished while you were away",
-  failed: "Failed while you were away",
-}
-
 export function TreeView(props: { readonly sessionID: string; readonly back: Destination }) {
   const context = usePlugin()
   const [state, setState] = createSignal<Loaded | { error: string } | undefined>()
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [query, setQuery] = createSignal("")
   const tokens = createMemo(() => query().toLowerCase().split(/\s+/).filter(Boolean))
-
-  // The family's sessions as last fetched, for their activity (see
-  // activity.ts). Kept apart from the message tree so a run starting or
-  // ending refetches one session instead of reloading every history.
-  const [live, setLive] = createSignal<ReadonlyMap<string, SessionInfo>>(new Map())
-  const refresh = (sessionID: string) => {
-    if (!live().has(sessionID)) return
-    context.client.session
-      .get({ sessionID })
-      .then((session) => setLive(new Map(live()).set(session.id, session)))
-      .catch(() => undefined)
-  }
-  const stopEvents = ACTIVITY_EVENTS.map((type) => context.data.on(type, (event) => refresh(event.data.sessionID)))
-  onCleanup(() => stopEvents.forEach((stop) => stop()))
-  const activity = (sessionID: string) => {
-    const session = live().get(sessionID)
-    return session && activityOf(session)
-  }
+  const activity = createActivity(context)
 
   const load = async () => {
     try {
@@ -115,7 +86,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         members.delete(session.id)
         void settlePending(context, session.id)
       }
-      setLive(new Map(family.map((s) => [s.id, s])))
+      activity.track(family)
       setState({ root, members })
     } catch (error) {
       setState({ error: error instanceof Error ? error.message : String(error) })
@@ -190,7 +161,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       const label = labelsOf(item.owner)[item.message.id]
       const text = oneLine(item.message.text) || "(attachment only)"
       const isTip = value.members.get(item.owner.id)?.users.at(-1)?.id === item.message.id
-      const branchActivity = isTip ? activity(item.owner.id) : undefined
+      const branchActivity = isTip ? activity.of(item.owner.id) : undefined
       rows.set(key, {
         target: { kind: "message", owner: item.owner, message: item.message },
         searchText: `${item.message.text}\n${label ?? ""}`.toLowerCase(),

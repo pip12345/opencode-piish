@@ -3,7 +3,8 @@
  * their conversation (see sessions.ts), and Enter opens whichever session of
  * the conversation was used last. /tree shows the forks themselves. Like
  * pi, typing filters to conversations whose title (or a fork's title)
- * contains every typed word.
+ * contains every typed word. A conversation shows when one of its sessions is
+ * working or finished while you were elsewhere (see activity.ts).
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -19,6 +20,7 @@ import {
   type Family,
 } from "./sessions"
 import { renameSession } from "./actions"
+import { ACTIVITY_META, ACTIVITY_STATUS, createActivity } from "./activity"
 import { isPending } from "./pending"
 
 type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
@@ -28,6 +30,8 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [state, setState] = createSignal<Loaded | { error: string } | undefined>()
   const [filter, setFilter] = createSignal("")
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
+  const activity = createActivity(context)
+  const familyActivity = (family: Family) => activity.among(family.members.map((s) => s.id))
 
   // The current project is where the view was opened from: the session's
   // project, or else the project containing the TUI's directory.
@@ -47,6 +51,7 @@ export function ResumeView(props: { readonly back: Destination }) {
       // A pending branch is only a position until its first message, so it
       // doesn't count as a fork (see pending.ts).
       const families = buildFamilies(sessions.filter((s) => !isPending(s)))
+      activity.track(families.flatMap((f) => f.members))
       if (first) {
         // Only the current project starts expanded.
         const current = currentProjectID(projects)
@@ -118,6 +123,7 @@ export function ResumeView(props: { readonly back: Destination }) {
                 key: `c:${family.root.id}`,
                 label: [{ text: oneLine(family.root.title ?? "Untitled"), tone: "base" }],
                 meta: [
+                  ...familyActivity(family).flatMap((a) => [ACTIVITY_META[a], { text: "  " }]),
                   ...(forks ? [{ text: `⑂ ${forks}`, tone: "branch", bold: true } as const, { text: "  " }] : []),
                   { text: timeAgo(family.lastActive), tone: "muted" },
                 ],
@@ -196,8 +202,9 @@ export function ResumeView(props: { readonly back: Destination }) {
             if (!selected) return filter() ? `No titles match "${filter()}" · esc: clear search` : ""
             const family = familiesByKey().get(selected.key)
             if (!family) return "Project · enter: fold or unfold"
-            if (family.latest.id === family.root.id) return "Conversation · enter: open it"
-            return `Conversation · enter: open where you left off, "${oneLine(family.latest.title ?? "Untitled", 50)}"`
+            const news = familyActivity(family).map((a) => `${ACTIVITY_STATUS[a]} · `).join("")
+            if (family.latest.id === family.root.id) return `${news}Conversation · enter: open it`
+            return `${news}Conversation · enter: open where you left off, "${oneLine(family.latest.title ?? "Untitled", 50)}"`
           }}
           commands={(selected) => [
             {
