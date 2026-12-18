@@ -4,12 +4,14 @@
  * column, and the path from the first message to the current session is
  * highlighted while other branches are muted. Compactions show as markers in
  * the line, and messages can carry labels. Like pi, typing filters the tree to
- * messages whose text or label contains every typed word.
+ * messages whose text or label contains every typed word. A branch that is
+ * working, or finished while you were elsewhere, says so on its last message.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
-import { createMemo, createSignal, Match, Switch } from "solid-js"
+import { createMemo, createSignal, Match, onCleanup, Switch } from "solid-js"
+import { ACTIVITY_EVENTS, activityOf, isWorking, type Activity } from "./activity"
 import { moveTo, renameSession, errorMessage, type Destination as MoveDestination, type MoveRequest } from "./actions"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, settlePending } from "./pending"
@@ -50,6 +52,20 @@ type Row = {
   /** Lowercased message text and label, for search. */
   readonly searchText?: string
   readonly compaction?: boolean
+  /** Set on a branch's last message: whether that branch is working or has news. */
+  readonly activity?: Activity
+}
+
+const ACTIVITY_META: Record<Activity, Segment> = {
+  working: { text: "working…", tone: "accent" },
+  done: { text: "✓ done", tone: "here", bold: true },
+  failed: { text: "✗ failed", tone: "error", bold: true },
+}
+
+const ACTIVITY_STATUS: Record<Activity, string> = {
+  working: "Still working",
+  done: "Finished while you were away",
+  failed: "Failed while you were away",
 }
 
 export function TreeView(props: { readonly sessionID: string; readonly back: Destination }) {
@@ -58,6 +74,24 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [query, setQuery] = createSignal("")
   const tokens = createMemo(() => query().toLowerCase().split(/\s+/).filter(Boolean))
+
+  // The family's sessions as last fetched, for their activity (see
+  // activity.ts). Kept apart from the message tree so a run starting or
+  // ending refetches one session instead of reloading every history.
+  const [live, setLive] = createSignal<ReadonlyMap<string, SessionInfo>>(new Map())
+  const refresh = (sessionID: string) => {
+    if (!live().has(sessionID)) return
+    context.client.session
+      .get({ sessionID })
+      .then((session) => setLive(new Map(live()).set(session.id, session)))
+      .catch(() => undefined)
+  }
+  const stopEvents = ACTIVITY_EVENTS.map((type) => context.data.on(type, (event) => refresh(event.data.sessionID)))
+  onCleanup(() => stopEvents.forEach((stop) => stop()))
+  const activity = (sessionID: string) => {
+    const session = live().get(sessionID)
+    return session && activityOf(session)
+  }
 
   const load = async () => {
     try {
@@ -81,6 +115,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         members.delete(session.id)
         void settlePending(context, session.id)
       }
+      setLive(new Map(family.map((s) => [s.id, s])))
       setState({ root, members })
     } catch (error) {
       setState({ error: error instanceof Error ? error.message : String(error) })
@@ -154,9 +189,12 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       const key = `m:${item.owner.id}:${item.message.id}`
       const label = labelsOf(item.owner)[item.message.id]
       const text = oneLine(item.message.text) || "(attachment only)"
+      const isTip = value.members.get(item.owner.id)?.users.at(-1)?.id === item.message.id
+      const branchActivity = isTip ? activity(item.owner.id) : undefined
       rows.set(key, {
         target: { kind: "message", owner: item.owner, message: item.message },
         searchText: `${item.message.text}\n${label ?? ""}`.toLowerCase(),
+        activity: branchActivity,
       })
       // Your path reads bright with an accent marker. Other branches are
       // dimmed so the path stands out without a wall of accent color.
@@ -182,6 +220,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           ...(label ? [{ text: `[${label}] `, tone: "label", bold: true } as const] : []),
           { text, tone: path ? "base" : "muted" },
         ],
+        meta: branchActivity ? [ACTIVITY_META[branchActivity]] : undefined,
         children: item.children.map(toNode),
       }
     }
@@ -276,13 +315,16 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     }
 
     // Like pi: when the move leaves part of the current path behind, offer
-    // to bring a summary of that part along.
+    // to bring a summary of that part along. Not while the branch you leave
+    // is still working: it keeps going, so a summary would only cover a
+    // half-finished reply.
+    const leavingWorking = await isWorking(context, props.sessionID)
     const current = currentPath()
     let shared = 0
     while (shared < current.length && shared < kept.length && current[shared].id === kept[shared].id) shared++
     const start = current[shared]
     let summary: MoveRequest["summary"]
-    if (start) {
+    if (start && !leavingWorking) {
       type Choice = "none" | "summary" | "focus"
       const choice = await context.ui.dialog.select<Choice>({
         title: `Leaving behind: ${oneLine(start.text, 50)}`,
@@ -308,7 +350,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         summary = { sessionID: props.sessionID, start, focus: focus || undefined }
       }
     }
-    await moveTo(context, { fromID: props.sessionID, destination, summary })
+    await moveTo(context, { fromID: props.sessionID, keepFrom: leavingWorking, destination, summary })
   }
 
   // ---- Labels ----
@@ -352,14 +394,15 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       return move ? `${note} · enter: go here` : note
     }
     if (!target || !move) return ""
+    const news = row.activity ? `${ACTIVITY_STATUS[row.activity]} · ` : ""
     const rename = ` · ctrl+r: rename "${oneLine(sessionOf(target).title ?? "Untitled", 30)}"`
     const destination = move.destination
     if (destination.kind === "session" && destination.sessionID === props.sessionID) {
-      return `You are here · enter: back to the conversation${rename}`
+      return `${news}You are here · enter: back to the conversation${rename}`
     }
     if (destination.kind === "position") return `enter: go here (a new branch starts when you type)${rename}`
     if (target.kind === "session") return `Branch with no messages yet · enter: go there${rename}`
-    return `enter: go here${rename}`
+    return `${news}enter: go here${rename}`
   }
 
   return (

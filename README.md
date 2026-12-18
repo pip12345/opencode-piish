@@ -89,6 +89,7 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 - A fork made outside convo-tree that has no messages of its own yet shows as `no messages yet`.
 - `◇ compacted` marks where a session was compacted. From there on, the model only sees a summary of what came before.
 - `[label]` shows a label you put on a message.
+- On the right of a branch's last message, `working…` means a reply is still running there. `✓ done` or `✗ failed` means it finished while you were somewhere else and you haven't looked at it since. These come from the same data as the unread dot on OpenCode's tabs, so the marker clears once you've viewed that branch.
 
 | Key | Action |
 | --- | --- |
@@ -107,8 +108,9 @@ Like in pi, `Enter` on any message takes you to that point: right after that mes
 - At the end of a branch (or a session), you just go there.
 - Anywhere else, you're placed at that point: the tree marks that message with `●`, and nothing new appears in it yet. Send a message and a real branch starts there, named after that message. Leave without sending anything and nothing is left behind.
 - Switching reuses the current tab instead of opening a new one. Only the tab of the session you leave is closed. The session itself is untouched.
+- You can leave a branch while it's still working. Its reply keeps running, and its tab stays open with the new branch right after it, so you can keep working elsewhere and switch back when it's done.
 
-When the move leaves part of your current path behind, you're asked what to do with it, as in pi:
+When the move leaves part of your current path behind, you're asked what to do with it, as in pi (except when the branch you leave is still working, since a summary would only cover a half-finished reply):
 
 1. **No summary**: just go there.
 2. **Summarize**: the model summarizes the part you're leaving behind (goal, decisions and findings, relevant files and commands, open questions). The summary waits at the new point and reaches the model together with your next message. In the transcript it shows as one "Branch summary" line.

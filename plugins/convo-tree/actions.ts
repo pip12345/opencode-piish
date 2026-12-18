@@ -8,14 +8,18 @@ import { markPending } from "./pending"
 import type { UserMessage } from "./sessions"
 
 /**
- * Switches from one branch of a conversation to another in the same tab.
+ * Switches from one branch of a conversation to another.
  *
  * Every fork is its own top-level session, so plain navigation gives each
  * branch its own tab. Switching branches should feel like moving within one
  * conversation, so the target takes the current tab's place and the current
- * tab is closed. Closing a tab does not stop its session.
+ * tab is closed.
+ *
+ * A branch that is still working keeps its tab, and the target opens right
+ * after it. Its session would keep running either way, but the tab shows its
+ * progress and its unread dot when it's done, and takes you back to it.
  */
-export function switchBranch(context: Context, fromID: string, toID: string): void {
+export function switchBranch(context: Context, fromID: string, toID: string, keepFrom: boolean): void {
   const tabs = context.ui.tabs
   const index = tabs.enabled() ? tabs.list().findIndex((tab) => tab.sessionID === fromID) : -1
   if (index === -1 || fromID === toID) {
@@ -23,6 +27,10 @@ export function switchBranch(context: Context, fromID: string, toID: string): vo
     return
   }
   tabs.focus(toID)
+  if (keepFrom) {
+    tabs.move(toID, index + 1)
+    return
+  }
   tabs.move(toID, index)
   tabs.close(fromID)
 }
@@ -77,8 +85,10 @@ export type Destination =
   | { readonly kind: "position"; readonly owner: SessionInfo; readonly before: string }
 
 export type MoveRequest = {
-  /** The session the user is in. The destination replaces its tab. */
+  /** The session the user is in. The destination replaces its tab, unless `keepFrom`. */
   readonly fromID: string
+  /** Keep the tab of `fromID` open, because it is still working (see switchBranch). */
+  readonly keepFrom: boolean
   readonly destination: Destination
   /** Summarize this session from `start` onward and bring it along. */
   readonly summary?: {
@@ -149,7 +159,7 @@ export async function moveTo(context: Context, request: MoveRequest): Promise<vo
     }
   }
 
-  switchBranch(context, request.fromID, sessionID)
+  switchBranch(context, request.fromID, sessionID, request.keepFrom)
   if (summary) context.ui.toast.show({ message: "Summary added. It goes along with your next message.", variant: "success" })
 }
 

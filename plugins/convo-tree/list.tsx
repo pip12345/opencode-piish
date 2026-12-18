@@ -16,8 +16,9 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
  * - `branch`: branch (fork) names.
  * - `here`: the current session.
  * - `label`: labels you put on messages.
+ * - `error`: something that failed.
  */
-export type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here" | "label"
+export type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here" | "label" | "error"
 
 /** A run of text in one color. Rows and titles are lists of these. */
 export type Segment = { readonly text: string; readonly tone?: Tone; readonly bold?: boolean }
@@ -225,6 +226,8 @@ export function TreeList(props: {
         return theme.text.feedback.success.base
       case "label":
         return theme.text.feedback.warning.base
+      case "error":
+        return theme.text.feedback.error.base
       default:
         return theme.text.base
     }
