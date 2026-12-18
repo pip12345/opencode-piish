@@ -182,6 +182,8 @@ plugins/
   handoff/         /handoff (index.ts is the server part, tui.tsx the TUI part)
 ```
 
+Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and, for handoff, `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step. It provides `solid-js` only to `.tsx` files, so a file that imports it must be `.tsx`, even without JSX. Otherwise the plugin fails to load (the reason is in OpenCode's log).
+
 ### Testing in the TUI
 
 `scripts/tui-test.py` runs OpenCode's TUI in a pseudo-terminal and checks the convo-tree views on screen. It needs Python 3 and [pyte](https://github.com/selectel/pyte), the installed plugins, and the session ID of a conversation to open:
@@ -193,10 +195,6 @@ scripts/install.sh convo-tree
 ```
 
 By default it only opens `/tree` and `/resume` and searches them, so any session is safe to use. `--switch TEXT` also switches to the `/tree` row matching `TEXT`, which really moves that session's tab, so use a test conversation for it. `--drive` runs your own key steps and prints the screen (see the script's help).
-
-### Layout
-
-Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and, for handoff, `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step.
 
 ## License
 
