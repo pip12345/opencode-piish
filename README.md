@@ -10,6 +10,7 @@ Each plugin and skill is independent. Install the ones you want.
 | [handoff](#handoff) | `/handoff <instructions>`: compact the session with the summary focused on what comes next |
 | [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
 | [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
+| [web-to-file](#web-to-file) | Large web search and fetch results go to a file, and the model gets an outline instead |
 | [find-session](#find-session) (skill) | Ask the agent to find a past conversation by what was said in it |
 
 ## Requirements
@@ -43,11 +44,11 @@ Then tell OpenCode about them. Paths are relative to the config folder. Plugins 
 }
 ```
 
-handoff also runs code in the OpenCode server, so it goes in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads its TUI part automatically:
+handoff and web-to-file also run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads handoff's TUI part automatically:
 
 ```jsonc
 {
-  "plugins": ["./handoff"]
+  "plugins": ["./handoff", "./web-to-file"]
 }
 ```
 
@@ -177,6 +178,24 @@ ctx ━━━━━━━─── 184k/272k   anthropic 5h ━━━━──�
 
 - **ctx**: tokens in the current context window, out of the selected model's limit. It counts the same way as OpenCode's own footer.
 - **Quota**: usage windows for the provider of the current model, with time until reset. This part needs `@slkiser/opencode-quota`, which does the fetching. ctx-bar only reads its latest snapshot.
+
+## web-to-file
+
+OpenCode puts every `websearch` and `webfetch` result into the context in full. A result is often 10k to 30k characters, and an agent researching something can run ten or more in one turn.
+
+web-to-file saves any such result over 8,000 characters to a file and gives the model the path and an outline instead: one line per search hit, or the page's headings, each with its line number. The model then reads the lines it needs or greps the file. Smaller results are left alone.
+
+```
+The search results for "..." (27284 characters, 733 lines) are saved to a file because they are too large to show here:
+~/.local/share/opencode/piish-web-to-file/<session>/websearch-<call>.md
+
+Results (line: heading):
+1: ## [Keychron Q0 HE QMK Wireless Custom Number Pad ...](https://...)
+56: ## [Keychron Q0 HE QMK Wireless Custom Number Pad ...](https://...)
+...
+```
+
+Files live under `~/.local/share/opencode/piish-web-to-file/`, one folder per session, and folders unused for 7 days are deleted when the plugin loads. Calls made from a Code Mode script are left alone, since the script gets the result, not the model.
 
 ## find-session
 

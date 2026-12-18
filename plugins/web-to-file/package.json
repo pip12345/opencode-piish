@@ -1,0 +1,8 @@
+{
+  "name": "web-to-file",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  }
+}
