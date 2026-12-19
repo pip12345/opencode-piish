@@ -2,8 +2,9 @@
  * /tree: one conversation with all of its forks, drawn pi style as a tree of
  * user messages (see messageTree). Unbranched stretches read as a straight
  * column, and the path from the first message to the current session is
- * highlighted while other branches are muted. Compactions show as markers in
- * the line, and messages can carry labels. Like pi, typing filters the tree to
+ * highlighted while other branches are muted. Each message is a node on the
+ * tree's lines (○, or ⑂ where a branch starts), compactions are ◇ nodes, and
+ * messages can carry labels. Like pi, typing filters the tree to
  * messages whose text or label contains every typed word. A branch that is
  * working, or finished while you were elsewhere, says so on its last message.
  * Ctrl+D cuts a branch from a message onward.
@@ -118,8 +119,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const onPath = new Set(currentPath().map((u) => u.id))
     const here = hereKey()
 
-    // The row for where you are starts with a green dot, so it's found by
-    // scanning the left edge like the rest of the tree.
+    // The row for where you are gets a green dot as its node, so it's found
+    // by scanning the tree's lines.
     const hereDot: Segment = { text: "● ", tone: "here", bold: true }
 
     const toNode = (item: TreeItem): TreeNode => {
@@ -128,8 +129,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         rows.set(key, { target: { kind: "session", session: item.session } })
         return {
           key,
+          node: key === here ? hereDot : undefined,
           label: [
-            ...(key === here ? [hereDot] : []),
             { text: `⑂ ${oneLine(item.session.title ?? "Untitled", 40)}`, tone: "branch", bold: true },
             { text: "  no messages yet", tone: "muted" },
           ],
@@ -151,10 +152,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           (item.owner.id === props.sessionID || (nextUser !== undefined && onPath.has(nextUser.id)))
         return {
           key,
-          label: [
-            { text: "◇ ", tone: path ? "accent" : "line" },
-            { text: "compacted", tone: "muted" },
-          ],
+          node: { text: "◇ ", tone: path ? "accent" : "line" },
+          label: [{ text: "compacted", tone: "muted" }],
           meta: [{ text: timeAgo(item.compaction.created), tone: "muted" }],
           children: item.children.map(toNode),
         }
@@ -176,21 +175,21 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       const isHere = key === here
       return {
         key,
+        node: isHere
+          ? hereDot
+          : item.forkStart
+            ? { text: "⑂ ", tone: "branch", bold: true }
+            : { text: "○ ", tone: path ? "accent" : "line" },
         label: [
-          ...(isHere ? [hereDot] : []),
           // A fork's name is shown where its branch begins. A branch titled
           // after its first message (see pending.ts) would repeat that
-          // message, so it only gets the ⑂ marker.
-          ...(item.forkStart
-            ? item.owner.title === branchTitle(item.message.text)
-              ? [{ text: "⑂ ", tone: "branch", bold: true } as const]
-              : [
-                  { text: `⑂ ${oneLine(item.owner.title ?? "Untitled", 30)}`, tone: "branch", bold: true } as const,
-                  { text: "  ", tone: "line" } as const,
-                ]
+          // message, so it's left out.
+          ...(item.forkStart && item.owner.title !== branchTitle(item.message.text)
+            ? [
+                { text: oneLine(item.owner.title ?? "Untitled", 30), tone: "branch", bold: true } as const,
+                { text: "  ", tone: "line" } as const,
+              ]
             : []),
-          // The dot replaces the › marker on the row where you are.
-          ...(isHere ? [] : [{ text: "› ", tone: path ? "accent" : "line" } as const]),
           ...(label ? [{ text: `[${label}] `, tone: "label", bold: true } as const] : []),
           { text, tone: path ? "base" : "muted" },
         ],

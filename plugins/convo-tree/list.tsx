@@ -27,6 +27,11 @@ export type TreeNode = {
   readonly key: string
   readonly label: readonly Segment[]
   readonly meta?: readonly Segment[]
+  /**
+   * In linear mode, the glyph drawn where the connector line meets the row,
+   * so each row reads as a node on the tree's line (`├─○`).
+   */
+  readonly node?: Segment
   readonly children?: readonly TreeNode[]
 }
 
@@ -53,7 +58,9 @@ function isFoldable(node: TreeNode, linear: boolean): boolean {
  *
  * Normal mode indents every level. Linear mode (pi style) keeps a node's only
  * child on the same indentation, so an unbranched conversation reads as one
- * straight column and indentation appears only where the tree splits.
+ * straight column and indentation appears only where the tree splits. Its
+ * connectors are one column narrower and end in the row's node glyph, which
+ * puts a branch's nodes directly under the connector that starts it.
  */
 function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boolean, linear: boolean): Row[] {
   const rows: Row[] = []
@@ -65,10 +72,11 @@ function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boole
     if (linear && children.length === 1) emit(children[0], childPrefix, childPrefix, parent)
     else branches(children, childPrefix, node.key)
   }
+  const [tee, elbow, pipe, gap] = linear ? ["├─", "└─", "│ ", "  "] : ["├─ ", "└─ ", "│  ", "   "]
   const branches = (nodes: readonly TreeNode[], prefix: string, parent: string | undefined) => {
     nodes.forEach((node, i) => {
       const last = i === nodes.length - 1
-      emit(node, prefix + (last ? "└─ " : "├─ "), prefix + (last ? "   " : "│  "), parent)
+      emit(node, prefix + (last ? elbow : tee), prefix + (last ? gap : pipe), parent)
     })
   }
   // Top-level nodes have no connector, except that several roots of one
@@ -268,10 +276,14 @@ export function TreeList(props: {
               // On the selected row everything uses the highlight's text color
               // so it stays readable on the highlight background.
               const override = () => (isSelected() ? theme.text.action.primary.focused : undefined)
-              const marker = (): Segment[] =>
-                foldable(row)
-                  ? [{ text: props.collapsed.has(row.node.key) ? "▸ " : "▾ ", tone: "accent" }]
-                  : []
+              // In linear mode an open split is visible from its connectors,
+              // so only a folded one gets a marker.
+              const marker = (): Segment[] => {
+                if (!foldable(row)) return []
+                const folded = props.collapsed.has(row.node.key)
+                if (props.linear && !folded) return []
+                return [{ text: folded ? "▸ " : "▾ ", tone: "accent" }]
+              }
               return (
                 <box
                   flexDirection="row"
@@ -281,7 +293,10 @@ export function TreeList(props: {
                 >
                   <text wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}>
                     <Segments segments={[{ text: row.prefix, tone: "line" }]} override={override} />
-                    <Segments segments={[...marker(), ...row.node.label]} override={override} />
+                    <Segments
+                      segments={[...(row.node.node ? [row.node.node] : []), ...marker(), ...row.node.label]}
+                      override={override}
+                    />
                   </text>
                   <Show when={row.node.meta}>
                     {(meta: () => readonly Segment[]) => (

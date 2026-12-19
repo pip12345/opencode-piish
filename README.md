@@ -93,15 +93,15 @@ To find a conversation by what was said in it rather than its title, ask the age
 The current conversation and all of its branches, drawn like pi's `/tree`: a stretch of conversation without branches is one straight column, and the tree only splits where a branch was made. Rows are your messages.
 
 ```
-▾ › how does the login flow work?
-├─ › add refresh tokens
-│  › now write tests
-└─ ⑂ try JWT instead  › use jose for signing
-   ● check expiry handling
+○ how does the login flow work?
+├─○ add refresh tokens
+│ ○ now write tests
+└─⑂ try JWT instead  use jose for signing
+  ● check expiry handling
 ```
 
 - Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
-- `⑂` marks where a branch starts, followed by its name unless the name is just its first message. A green `●` marks where you are.
+- Each message is a `○` on the tree's lines. `⑂` marks where a branch starts, followed by its name unless the name is just its first message. A green `●` marks where you are. `▸` marks a folded split.
 - A fork made outside convo-tree that has no messages of its own yet shows as `no messages yet`.
 - `◇ compacted` marks where a session was compacted. From there on, the model only sees a summary of what came before.
 - `[label]` shows a label you put on a message.
