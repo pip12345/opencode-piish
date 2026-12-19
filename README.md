@@ -102,7 +102,7 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 
 - Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
 - Each message is a `○` on the tree's lines. `⑂` marks where a branch starts, followed by its name unless the name is just its first message. A green `●` marks where you are. `▸` marks a folded split.
-- A fork made outside convo-tree that has no messages of its own yet shows as `no messages yet`.
+- A fork made outside convo-tree that has no messages of its own yet shows as `no messages yet`. `Ctrl+D` deletes it after you confirm. Nothing is lost, since all it holds are copies of what the branch it came from still has.
 - `◇ compacted` marks where a session was compacted. From there on, the model only sees a summary of what came before.
 - `[label]` shows a label you put on a message.
 - On the right of a branch's last message, `working…` means a reply is still running there. `✓ done` or `✗ failed` means it finished while you were somewhere else and you haven't looked at it since. These come from the same data as the unread dot on OpenCode's tabs, so the marker clears once you've viewed that branch.
@@ -115,7 +115,7 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 | Typing | Search, as in pi: the tree filters to messages whose text or label contains every typed word. `Backspace` edits the search |
 | `L` (Shift+L) | Label the message, or edit or remove its label |
 | `Ctrl+R` | Rename the session |
-| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)) |
+| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch |
 | `Esc` | Clear the search, or go back |
 
 ### Moving around and branching

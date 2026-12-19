@@ -337,6 +337,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
    */
   const cut = async (row: Row | undefined) => {
     const target = row?.target
+    if (target?.kind === "session") return deleteEmpty(target.session)
     if (target?.kind !== "message" || row?.compaction) {
       context.ui.toast.show({ message: "Select one of your messages to cut from." })
       return
@@ -377,6 +378,36 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       context.ui.toast.show({ title: "Cut failed", message: errorMessage(error), variant: "error" })
       return
     }
+    await load()
+  }
+
+  /**
+   * Deletes a branch that has no messages of its own, such as a fork made
+   * with OpenCode's own fork. All it holds are copies its source still shows,
+   * so nothing visible is lost.
+   */
+  const deleteEmpty = async (session: SessionInfo) => {
+    if (session.id === props.sessionID) {
+      context.ui.toast.show({ message: "You're in that branch. Move to another one first." })
+      return
+    }
+    if (await isWorking(context, session.id)) {
+      context.ui.toast.show({ message: "That branch is still working. Stop it first.", variant: "error" })
+      return
+    }
+    const ok = await context.ui.dialog.confirm({
+      title: `Delete "${oneLine(session.title ?? "Untitled", 40)}"?`,
+      message: "This branch has no messages of its own. Everything in it is still in the branch it came from.",
+      label: { confirm: "Delete" },
+    })
+    if (!ok) return
+    try {
+      await context.client.session.remove({ sessionID: session.id })
+    } catch (error) {
+      context.ui.toast.show({ title: "Delete failed", message: errorMessage(error), variant: "error" })
+      return
+    }
+    context.ui.tabs.close(session.id)
     await load()
   }
 
@@ -464,7 +495,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
             ["type", "search"],
             ["L", "label"],
             ["ctrl+r", "rename"],
-            ["ctrl+d", "cut from here"],
+            ["ctrl+d", "cut / delete"],
             ["esc", query() ? "clear search" : "back"],
           ]}
           roots={model().roots}
