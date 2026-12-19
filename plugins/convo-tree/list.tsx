@@ -121,6 +121,17 @@ export function TreeList(props: {
   onCleanup(() => context.renderer.off("resize", onResize))
   const viewport = () => Math.max(1, height() - CHROME_LINES)
 
+  // In linear mode an open split is visible from its connectors, so only a
+  // folded one gets a marker.
+  const rowSegments = (row: Row): Segment[] => {
+    const marker: Segment[] = []
+    if (foldable(row)) {
+      const folded = props.collapsed.has(row.node.key)
+      if (!props.linear || folded) marker.push({ text: folded ? "▸ " : "▾ ", tone: "accent" })
+    }
+    return [{ text: row.prefix, tone: "line" }, ...(row.node.node ? [row.node.node] : []), ...marker, ...row.node.label]
+  }
+
   const rows = createMemo(() =>
     flatten(props.roots, (key) => props.collapsed.has(key), props.linear ?? false),
   )
@@ -152,6 +163,16 @@ export function TreeList(props: {
     props.onCollapsedChange(next)
   }
   const foldable = (row: Row | undefined) => (row ? isFoldable(row.node, props.linear ?? false) : false)
+
+  // The right-hand details follow the widest unfolded row instead of
+  // sitting at the screen's edge, so a short title stays close to its
+  // details on a wide screen. Rows scrolled out of view count too, so the
+  // column doesn't move while scrolling. A narrower screen shrinks the labels
+  // instead. The details are right-aligned in a column as wide as the
+  // widest, so their last parts (such as ages) line up.
+  const widthOf = (segments: readonly Segment[] | undefined) => textWidth((segments ?? []).map((s) => s.text).join(""))
+  const labelWidth = createMemo(() => Math.max(1, ...rows().map((row) => widthOf(rowSegments(row)))))
+  const metaWidth = createMemo(() => Math.max(0, ...rows().map((row) => widthOf(row.node.meta))))
 
   const collapseOrParent = () => {
     const row = selected()
@@ -276,14 +297,6 @@ export function TreeList(props: {
               // On the selected row everything uses the highlight's text color
               // so it stays readable on the highlight background.
               const override = () => (isSelected() ? theme.text.action.primary.focused : undefined)
-              // In linear mode an open split is visible from its connectors,
-              // so only a folded one gets a marker.
-              const marker = (): Segment[] => {
-                if (!foldable(row)) return []
-                const folded = props.collapsed.has(row.node.key)
-                if (props.linear && !folded) return []
-                return [{ text: folded ? "▸ " : "▾ ", tone: "accent" }]
-              }
               return (
                 <box
                   flexDirection="row"
@@ -291,17 +304,16 @@ export function TreeList(props: {
                   gap={2}
                   backgroundColor={isSelected() ? theme.background.action.primary.focused : undefined}
                 >
-                  <text wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}>
-                    <Segments segments={[{ text: row.prefix, tone: "line" }]} override={override} />
-                    <Segments
-                      segments={[...(row.node.node ? [row.node.node] : []), ...marker(), ...row.node.label]}
-                      override={override}
-                    />
+                  <text wrapMode="none" width={labelWidth()} flexShrink={1} minWidth={0}>
+                    <Segments segments={rowSegments(row)} override={override} />
                   </text>
                   <Show when={row.node.meta}>
                     {(meta: () => readonly Segment[]) => (
                       <text wrapMode="none" flexShrink={0}>
-                        <Segments segments={meta()} override={override} />
+                        <Segments
+                          segments={[{ text: " ".repeat(Math.max(0, metaWidth() - widthOf(meta()))) }, ...meta()]}
+                          override={override}
+                        />
                       </text>
                     )}
                   </Show>
@@ -340,6 +352,12 @@ export function timeAgo(ms: number, now = Date.now()): string {
 }
 
 /** One line of display text from a message or title. */
+/** Terminal columns a string takes. OpenCode runs on Bun, which measures wide characters. */
+function textWidth(text: string): number {
+  const bun = (globalThis as { Bun?: { stringWidth(text: string): number } }).Bun
+  return bun ? bun.stringWidth(text) : [...text].length
+}
+
 export function oneLine(text: string, max = 200): string {
   const flat = text.replace(/\s+/g, " ").trim()
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat

@@ -156,9 +156,11 @@ export function ResumeView(props: { readonly back: Destination }) {
 
   /** The rows, and the group rows by key with each group's name. */
   const tree = createMemo(() => {
-    const groups = new Map<string, string>()
     const value = loaded()
-    if (!value) return { roots: [] as TreeNode[], groups }
+    const groups = new Map<string, string>()
+    // Project folders by node key, shown in the status line.
+    const paths = new Map<string, string>()
+    if (!value) return { roots: [] as TreeNode[], groups, paths }
     const tokens = filter().toLowerCase().split(/\s+/).filter(Boolean)
     const matches = (family: Family) => {
       const group = (groupOf(family.root) ?? "").toLowerCase()
@@ -238,17 +240,24 @@ export function ResumeView(props: { readonly back: Destination }) {
       })
       .map(([projectID, families]) => {
         const project = projects.get(projectID)
+        const key = `p:${projectID}`
+        if (project) paths.set(key, context.ui.format.path(project.canonical))
+        const news = activity.among(families.flatMap((f) => f.members.map((s) => s.id)))
         return {
-          key: `p:${projectID}`,
+          key,
           label: [
             { text: projectName(project, projectID), tone: "accent", bold: true },
             { text: `  ${families.length}`, tone: "muted" },
           ],
-          meta: project ? [{ text: context.ui.format.path(project.canonical), tone: "muted" }] : undefined,
+          // Like a group: what's going on inside, and when it was last used.
+          meta: [
+            ...news.flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
+            { text: timeAgo(latest(families)).padStart(7), tone: "muted" },
+          ],
           children: projectChildren(projectID, families),
         } satisfies TreeNode
       })
-    return { roots, groups }
+    return { roots, groups, paths }
   })
   const roots = () => tree().roots
   const groupName = (key: string | undefined) => (key ? tree().groups.get(key) : undefined)
@@ -420,7 +429,10 @@ export function ResumeView(props: { readonly back: Destination }) {
             if (!selected) return filter() ? `No conversations match "${filter()}" · esc: clear search` : ""
             if (groupName(selected.key)) return `Group · enter: fold or unfold · ctrl+r: rename the group`
             const family = familiesByKey().get(selected.key)
-            if (!family) return "Project · enter: fold or unfold"
+            if (!family) {
+              const path = tree().paths.get(selected.key)
+              return `Project${path ? ` in ${path}` : ""} · enter: fold or unfold`
+            }
             const news = familyActivity(family).map((a) => `${ACTIVITY_STATUS[a]} · `).join("")
             const where =
               family.latest.id === family.root.id
