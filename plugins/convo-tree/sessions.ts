@@ -273,7 +273,7 @@ export type TreeItem =
       readonly kind: "message"
       readonly owner: SessionInfo
       readonly message: UserMessage
-      /** First message of a fork, where that branch begins. */
+      /** First entry of a fork, where that branch begins. */
       readonly forkStart: boolean
       readonly children: readonly TreeItem[]
     }
@@ -283,6 +283,8 @@ export type TreeItem =
       readonly compaction: Compaction
       /** The owner's last user message before the compaction, if any. */
       readonly after: UserMessage | undefined
+      /** First entry of a fork, where that branch begins. */
+      readonly forkStart: boolean
       readonly children: readonly TreeItem[]
     }
   | { readonly kind: "empty"; readonly session: SessionInfo; readonly children: readonly TreeItem[] }
@@ -298,7 +300,13 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
   // Entries waiting under the entry they follow (by ID); `undefined` is the top.
   type Entry = (
     | { kind: "message"; owner: SessionInfo; message: UserMessage; forkStart: boolean }
-    | { kind: "compaction"; owner: SessionInfo; compaction: Compaction; after: UserMessage | undefined }
+    | {
+        kind: "compaction"
+        owner: SessionInfo
+        compaction: Compaction
+        after: UserMessage | undefined
+        forkStart: boolean
+      }
     | { kind: "empty"; session: SessionInfo }
   ) & { id: string; time: number }
   const after = new Map<string | undefined, Entry[]>()
@@ -318,31 +326,32 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
     ].sort((a, b) => a.created - b.created)
     let previous = member.anchor
     let lastUser: UserMessage | undefined
-    let firstMessage = true
+    let first = Boolean(session.fork)
     for (const step of line) {
       if ("message" in step) {
         add(previous, {
           kind: "message",
           owner: session,
           message: step.message,
-          forkStart: firstMessage && Boolean(session.fork),
+          forkStart: first,
           id: step.message.id,
           time: step.created,
         })
         previous = step.message.id
         lastUser = step.message
-        firstMessage = false
       } else {
         add(previous, {
           kind: "compaction",
           owner: session,
           compaction: step.compaction,
           after: lastUser,
+          forkStart: first,
           id: step.compaction.id,
           time: step.created,
         })
         previous = step.compaction.id
       }
+      first = false
     }
   }
 
@@ -353,7 +362,14 @@ export function messageTree(members: ReadonlyMap<string, MemberMessages>): TreeI
         const children = entry.kind === "empty" ? [] : build(entry.id)
         if (entry.kind === "empty") return { kind: "empty", session: entry.session, children }
         if (entry.kind === "compaction") {
-          return { kind: "compaction", owner: entry.owner, compaction: entry.compaction, after: entry.after, children }
+          return {
+            kind: "compaction",
+            owner: entry.owner,
+            compaction: entry.compaction,
+            after: entry.after,
+            forkStart: entry.forkStart,
+            children,
+          }
         }
         return { kind: "message", owner: entry.owner, message: entry.message, forkStart: entry.forkStart, children }
       })

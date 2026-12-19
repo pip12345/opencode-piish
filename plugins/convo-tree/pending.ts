@@ -1,25 +1,29 @@
 /**
- * Pending branches: forks made by moving to a point in /tree.
+ * Branches made by moving to a point in /tree.
  *
  * Pi creates a branch only once you type at an earlier point. OpenCode needs
- * a session to type into, so moving to a point creates a fork right away and
- * marks it pending in its metadata. Then:
- * - The first message sent in it makes it a real branch: the mark is removed
- *   and the branch is titled after that message (instead of "(fork #1)").
- * - Leaving it after compacting it (with /compact or /handoff) also keeps it,
- *   since the compaction is its own. That's how you compact at an earlier
- *   point: move there, then compact.
- * - Leaving it with neither deletes it, so browsing the tree doesn't leave
- *   empty forks behind.
+ * a session to type into, so moving to a point creates a fork right away.
+ * Two marks in its metadata carry the two rules that follow from that, and
+ * each rule only looks at its own mark:
+ * - Pending: leaving the branch while it has nothing of its own deletes it,
+ *   so browsing the tree doesn't leave empty forks behind. A message or a
+ *   compaction (from /compact or /handoff) counts as its own, so moving to a
+ *   point and compacting there keeps the branch. Leaving a branch that has
+ *   something of its own removes this mark.
+ * - Unnamed: the first message sent in it names the branch after that
+ *   message (instead of "(fork #1)"), however long after it was made, and
+ *   removes both marks. Until then it carries the conversation's own title,
+ *   so its tab reads as the same conversation.
  *
- * Only sessions carrying the mark are ever deleted, and only while they have
- * no user messages or compactions of their own.
+ * Only sessions carrying the pending mark are ever deleted, and only while
+ * they have no user messages or compactions of their own.
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { oneLine } from "./list"
 
 export const PENDING_KEY = "piish.convo-tree.pending"
+export const UNNAMED_KEY = "piish.convo-tree.unnamed"
 
 /** How often to check whether the user has left a pending branch. */
 const ROUTE_CHECK_MS = 300
@@ -28,11 +32,10 @@ const ROUTE_CHECK_MS = 300
 export const branchTitle = (text: string) => oneLine(text, 60)
 
 export const isPending = (session: SessionInfo | undefined) => session?.metadata?.[PENDING_KEY] === true
+export const isUnnamed = (session: SessionInfo) => session.metadata?.[UNNAMED_KEY] === true
 
-const withoutMark = (session: SessionInfo) => {
-  const { [PENDING_KEY]: _mark, ...rest } = session.metadata ?? {}
-  return rest
-}
+const without = (session: SessionInfo, ...keys: string[]) =>
+  Object.fromEntries(Object.entries(session.metadata ?? {}).filter(([key]) => !keys.includes(key)))
 
 /**
  * Branches marked by this TUI. The TUI's session cache may not show a fresh
@@ -41,16 +44,12 @@ const withoutMark = (session: SessionInfo) => {
  */
 const markedHere = new Set<string>()
 
-/**
- * Marks a fresh fork as pending. Until its first message it carries the
- * conversation's own title (instead of "<title> (fork #1)"), so its tab reads
- * as the same conversation.
- */
+/** Marks a fresh fork as pending and unnamed, and gives it the conversation's own title. */
 export async function markPending(context: Context, fork: SessionInfo, title: string | undefined): Promise<void> {
   markedHere.add(fork.id)
   await context.client.session.update({
     sessionID: fork.id,
-    metadata: { ...(fork.metadata ?? {}), [PENDING_KEY]: true } as never,
+    metadata: { ...(fork.metadata ?? {}), [PENDING_KEY]: true, [UNNAMED_KEY]: true } as never,
     ...(title ? { title } : {}),
   })
 }
@@ -85,7 +84,7 @@ export async function settlePending(context: Context, sessionID: string): Promis
     const session = await context.client.session.get({ sessionID })
     if (!isPending(session)) return
     if (await hasOwnContent(context, session)) {
-      await context.client.session.update({ sessionID, metadata: withoutMark(session) as never })
+      await context.client.session.update({ sessionID, metadata: without(session, PENDING_KEY) as never })
     } else {
       await context.client.session.remove({ sessionID })
     }
@@ -116,17 +115,21 @@ export function watchPending(context: Context): () => void {
     if (left && (markedHere.has(left) || isPending(context.data.session.get(left)))) void settlePending(context, left)
   }, ROUTE_CHECK_MS)
 
-  // First message: becomes a real branch, titled after the message.
+  // First message: the branch is named after it.
   const stopEvents = context.data.on("session.inbox.enqueued", (event) => {
     const { sessionID, item } = event.data
     if (item.type !== "user") return
     void (async () => {
       const session = await context.client.session.get({ sessionID }).catch(() => undefined)
-      if (!session || !isPending(session)) return
+      if (!session || !(isUnnamed(session) || isPending(session))) return
       markedHere.delete(sessionID)
       const title = branchTitle(item.payload.text)
       await context.client.session
-        .update({ sessionID, metadata: withoutMark(session) as never, ...(title ? { title } : {}) })
+        .update({
+          sessionID,
+          metadata: without(session, PENDING_KEY, UNNAMED_KEY) as never,
+          ...(title ? { title } : {}),
+        })
         .catch(() => undefined)
     })()
   })

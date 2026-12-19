@@ -16,7 +16,7 @@ import { createMemo, createSignal, Match, Switch } from "solid-js"
 import { ACTIVITY_META, ACTIVITY_STATUS, createActivity, isWorking, type Activity } from "./activity"
 import { moveTo, renameSession, errorMessage, type Destination as MoveDestination, type MoveRequest } from "./actions"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
-import { branchTitle, isPending, settlePending } from "./pending"
+import { branchTitle, isPending, isUnnamed, settlePending } from "./pending"
 import {
   linkFamily,
   loadedMember,
@@ -122,6 +122,21 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     // The row for where you are gets a green dot as its node, so it's found
     // by scanning the tree's lines.
     const hereDot: Segment = { text: "● ", tone: "here", bold: true }
+    const forkNode: Segment = { text: "⑂ ", tone: "branch", bold: true }
+
+    /**
+     * A branch's name, shown on its first row next to the ⑂. Left out while
+     * the branch is unnamed (it still has the conversation's title, see
+     * pending.ts), and when it is named after its first message, which is
+     * shown right there.
+     */
+    const forkName = (owner: SessionInfo, firstMessage: UserMessage | undefined): Segment[] =>
+      isUnnamed(owner) || (firstMessage && owner.title === branchTitle(firstMessage.text))
+        ? []
+        : [
+            { text: oneLine(owner.title ?? "Untitled", 30), tone: "branch", bold: true },
+            { text: "  ", tone: "line" },
+          ]
 
     const toNode = (item: TreeItem): TreeNode => {
       if (item.kind === "empty") {
@@ -156,10 +171,17 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         const path =
           (!item.after || onPath.has(item.after.id)) &&
           (item.owner.id === props.sessionID || (nextUser !== undefined && onPath.has(nextUser.id)))
+        const diamond: Segment = { text: "◇ ", tone: path ? "accent" : "line" }
+        // The ◇ is the node unless the row needs the node for ⑂ or ●.
+        const node = key === here ? hereDot : item.forkStart ? forkNode : diamond
         return {
           key,
-          node: key === here ? hereDot : { text: "◇ ", tone: path ? "accent" : "line" },
-          label: [{ text: "compacted", tone: "muted" }],
+          node,
+          label: [
+            ...(item.forkStart ? forkName(item.owner, owner?.users[0]) : []),
+            ...(node === diamond ? [] : [diamond]),
+            { text: "compacted", tone: "muted" },
+          ],
           meta: [{ text: timeAgo(item.compaction.created), tone: "muted" }],
           children: item.children.map(toNode),
         }
@@ -181,21 +203,9 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       const isHere = key === here
       return {
         key,
-        node: isHere
-          ? hereDot
-          : item.forkStart
-            ? { text: "⑂ ", tone: "branch", bold: true }
-            : { text: "○ ", tone: path ? "accent" : "line" },
+        node: isHere ? hereDot : item.forkStart ? forkNode : { text: "○ ", tone: path ? "accent" : "line" },
         label: [
-          // A fork's name is shown where its branch begins. A branch titled
-          // after its first message (see pending.ts) would repeat that
-          // message, so it's left out.
-          ...(item.forkStart && item.owner.title !== branchTitle(item.message.text)
-            ? [
-                { text: oneLine(item.owner.title ?? "Untitled", 30), tone: "branch", bold: true } as const,
-                { text: "  ", tone: "line" } as const,
-              ]
-            : []),
+          ...(item.forkStart ? forkName(item.owner, item.message) : []),
           ...(label ? [{ text: `[${label}] `, tone: "label", bold: true } as const] : []),
           { text, tone: path ? "base" : "muted" },
         ],
