@@ -141,18 +141,24 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       if (item.kind === "compaction") {
         const key = `c:${item.owner.id}:${item.compaction.id}`
         // Going to a compaction means going to the point after the message
-        // before it, so it shares that message's target.
-        const target = item.after ? ({ kind: "message", owner: item.owner, message: item.after } as const) : undefined
+        // before it, so it shares that message's target. A branch that is
+        // only a compaction (compacted right after moving to an earlier
+        // point) has no message, so its compaction row stands for the branch.
+        const owner = value.members.get(item.owner.id)
+        const target = item.after
+          ? ({ kind: "message", owner: item.owner, message: item.after } as const)
+          : owner?.users.length === 0
+            ? ({ kind: "session", session: item.owner } as const)
+            : undefined
         rows.set(key, { target, compaction: true })
         // On your path when the conversation you're in continues past it.
-        const owner = value.members.get(item.owner.id)
         const nextUser = owner?.users.find((u) => u.created > item.compaction.created)
         const path =
           (!item.after || onPath.has(item.after.id)) &&
           (item.owner.id === props.sessionID || (nextUser !== undefined && onPath.has(nextUser.id)))
         return {
           key,
-          node: { text: "◇ ", tone: path ? "accent" : "line" },
+          node: key === here ? hereDot : { text: "◇ ", tone: path ? "accent" : "line" },
           label: [{ text: "compacted", tone: "muted" }],
           meta: [{ text: timeAgo(item.compaction.created), tone: "muted" }],
           children: item.children.map(toNode),
@@ -197,11 +203,13 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         children: item.children.map(toNode),
       }
     }
-    // A pending branch without messages is a position, not a branch yet,
-    // so it gets no row. If you're in one, the dot marks the message you
+    // A pending branch with nothing of its own is a position, not a branch
+    // yet, so it gets no row. If you're in one, the dot marks the message you
     // moved to instead (see hereKey).
     const shown = new Map(
-      [...value.members].filter(([, m]) => !(isPending(m.session) && m.users.length === 0)),
+      [...value.members].filter(
+        ([, m]) => !(isPending(m.session) && m.users.length === 0 && m.compactions.length === 0),
+      ),
     )
     const roots = messageTree(shown).map(toNode)
     if (tokens().length === 0) return { roots, rows, matches: 0 }
@@ -234,6 +242,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const own = current?.users ?? []
     const last = own.at(-1)
     if (last) return `m:${props.sessionID}:${last.id}`
+    const compaction = current?.compactions.at(-1)
+    if (compaction) return `c:${props.sessionID}:${compaction.id}`
     if (current && isPending(current.session)) {
       const point = currentPath().at(-1)
       if (point) return `m:${point.sessionID}:${point.id}`
@@ -383,8 +393,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
 
   /**
    * Deletes a branch that has no messages of its own, such as a fork made
-   * with OpenCode's own fork. All it holds are copies its source still shows,
-   * so nothing visible is lost.
+   * with OpenCode's own fork. Apart from compactions, all it holds are copies
+   * its source still shows.
    */
   const deleteEmpty = async (session: SessionInfo) => {
     if (session.id === props.sessionID) {
@@ -397,7 +407,9 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     }
     const ok = await context.ui.dialog.confirm({
       title: `Delete "${oneLine(session.title ?? "Untitled", 40)}"?`,
-      message: "This branch has no messages of its own. Everything in it is still in the branch it came from.",
+      message: loaded()?.members.get(session.id)?.compactions.length
+        ? "This branch has no messages of its own, only its compaction summary, which is deleted with it."
+        : "This branch has no messages of its own. Everything in it is still in the branch it came from.",
       label: { confirm: "Delete" },
     })
     if (!ok) return

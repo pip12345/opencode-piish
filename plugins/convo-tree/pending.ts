@@ -6,11 +6,14 @@
  * marks it pending in its metadata. Then:
  * - The first message sent in it makes it a real branch: the mark is removed
  *   and the branch is titled after that message (instead of "(fork #1)").
- * - Leaving it without sending anything deletes it, so browsing the tree
- *   doesn't leave empty forks behind.
+ * - Leaving it after compacting it (with /compact or /handoff) also keeps it,
+ *   since the compaction is its own. That's how you compact at an earlier
+ *   point: move there, then compact.
+ * - Leaving it with neither deletes it, so browsing the tree doesn't leave
+ *   empty forks behind.
  *
  * Only sessions carrying the mark are ever deleted, and only while they have
- * no user messages of their own.
+ * no user messages or compactions of their own.
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
@@ -52,21 +55,28 @@ export async function markPending(context: Context, fork: SessionInfo, title: st
   })
 }
 
-/** Whether the session has a user message of its own, sent or still queued. */
-async function hasOwnMessage(context: Context, session: SessionInfo): Promise<boolean> {
+/**
+ * Whether the session has a user message or compaction of its own, done,
+ * running or still queued. A failed compaction doesn't count.
+ */
+async function hasOwnContent(context: Context, session: SessionInfo): Promise<boolean> {
   const [exported, inbox] = await Promise.all([
     context.client.experimental.session.export({ sessionID: session.id }),
     context.client.session.inbox.list({ sessionID: session.id }),
   ])
   // Copied history keeps its original timestamps, so own messages are the
   // ones created after the fork itself (see sessions.ts).
-  const sent = exported.messages.some((m) => m.type === "user" && m.time.created >= session.time.created)
-  return sent || inbox.some((item) => item.type === "user")
+  const done = exported.messages.some(
+    (m) =>
+      m.time.created >= session.time.created &&
+      (m.type === "user" || (m.type === "compaction" && m.status !== "failed")),
+  )
+  return done || inbox.some((item) => item.type === "user" || item.type === "compaction")
 }
 
 /**
- * Deletes a pending branch that has no message of its own, or removes the
- * mark if it does. Errors are ignored: a branch that survives by mistake is
+ * Deletes a pending branch that has nothing of its own, or removes the mark
+ * if it does. Errors are ignored: a branch that survives by mistake is
  * cleaned up the next time /tree loads its conversation.
  */
 export async function settlePending(context: Context, sessionID: string): Promise<void> {
@@ -74,7 +84,7 @@ export async function settlePending(context: Context, sessionID: string): Promis
   try {
     const session = await context.client.session.get({ sessionID })
     if (!isPending(session)) return
-    if (await hasOwnMessage(context, session)) {
+    if (await hasOwnContent(context, session)) {
       await context.client.session.update({ sessionID, metadata: withoutMark(session) as never })
     } else {
       await context.client.session.remove({ sessionID })

@@ -124,6 +124,7 @@ Like in pi, `Enter` on any message takes you to that point: right after that mes
 
 - At the end of a branch (or a session), you just go there.
 - Anywhere else, you're placed at that point: the tree marks that message with `●`, and nothing new appears in it yet. Send a message and a real branch starts there, named after that message. Leave without sending anything and nothing is left behind.
+- To compact at an earlier point, go there and run `/compact`, or `/handoff <instructions>` to steer the summary. The compaction makes it a real branch, which `/tree` shows as `◇ compacted` under that message.
 - Switching reuses the current tab instead of opening a new one. Only the tab of the session you leave is closed. The session itself is untouched.
 - You can leave a branch while it's still working. Its reply keeps running, and its tab stays open with the new branch right after it, so you can keep working elsewhere and switch back when it's done.
 
@@ -148,7 +149,7 @@ before:  A ─ B ─ C ─ D          after cutting at B:  A
 
 Labels are stored in the metadata of the session that owns the message, so they show up wherever that conversation is opened.
 
-Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries a "pending" mark in its session metadata and the conversation's own title until its first message, and convo-tree leaves it out of `/tree` and `/resume`. OpenCode's own `/sessions` list does show it while you're there. Apart from labels and groups, that mark is the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation.
+Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries a "pending" mark in its session metadata and the conversation's own title until its first message, and convo-tree leaves it out of `/tree` and `/resume`. OpenCode's own `/sessions` list does show it while you're there. Apart from labels and groups, that mark is the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation, unless you compacted it.
 
 ## handoff
 
