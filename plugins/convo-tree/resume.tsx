@@ -24,7 +24,7 @@ import {
 } from "./sessions"
 import { errorMessage, renameSession } from "./actions"
 import { ACTIVITY_META, ACTIVITY_STATUS, createActivity, isWorking } from "./activity"
-import { autoSort, groupOf, setGroup, unsorted } from "./groups"
+import { autoSort, groupOf, setGroup, sortModel, unsorted, type SortModel } from "./groups"
 import { isPending } from "./pending"
 
 type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
@@ -43,6 +43,8 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [filter, setFilter] = createSignal("")
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [sortingCount, setSortingCount] = createSignal(0)
+  // Shown in the header, so you can see which model files conversations.
+  const [sorter, setSorter] = createSignal<SortModel>()
   // Messages per conversation, by first session ID. Counting needs every
   // session's history, so it runs after the list is shown and fills in.
   const [counts, setCounts] = createSignal<ReadonlyMap<string, number>>(new Map())
@@ -122,11 +124,14 @@ export function ResumeView(props: { readonly back: Destination }) {
   const sortNew = async (families: readonly Family[]) => {
     const roots = families.map((f) => f.root)
     const count = unsorted(roots).length
-    if (sorting || count === 0 || !context.ui.model.current()) return
+    if (sorting) return
     sorting = true
-    setSortingCount(count)
     try {
-      if ((await autoSort(context, roots)) > 0) await load(false)
+      const model = await sortModel(context)
+      setSorter(model)
+      if (!model || count === 0) return
+      setSortingCount(count)
+      if ((await autoSort(context, model, roots)) > 0) await load(false)
     } catch (error) {
       context.ui.toast.show({ title: "Sorting into groups failed", message: errorMessage(error), variant: "error" })
     } finally {
@@ -397,10 +402,12 @@ export function ResumeView(props: { readonly back: Destination }) {
                   } as const,
                 ]
               : []),
-            ...(sortingCount()
+            ...(sorter()
               ? [
                   {
-                    text: `   sorting ${sortingCount()} conversation${sortingCount() === 1 ? "" : "s"} into groups…`,
+                    text: sortingCount()
+                      ? `   sorting ${sortingCount()} conversation${sortingCount() === 1 ? "" : "s"} into groups with ${sorter()!.name}…`
+                      : `   groups sorted by ${sorter()!.name}`,
                     tone: "muted",
                   } as const,
                 ]

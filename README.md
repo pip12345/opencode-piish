@@ -71,7 +71,7 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 └─ ▸ Cars  2
 ```
 
-**Groups sort themselves.** When `/resume` opens, conversations that aren't in a group yet are sorted into groups by the model selected in your prompt, in one short request with their titles and the existing group names. It reuses existing groups and makes new ones when nothing fits. A conversation without a title waits until it has one. To fix a choice, put the conversation in another group with `Ctrl+G`. Picking "No group" there keeps it out of groups for good, so it isn't sorted again.
+**Groups sort themselves.** When `/resume` opens, conversations that aren't in a group yet are sorted into groups in one short request with their titles and the existing group names. Sorting uses Claude Haiku 5.5 if you have it, or else the newest GPT Luna, or else the model selected in your prompt. The `/resume` header shows which model it is. It reuses existing groups and makes new ones when nothing fits. A conversation without a title waits until it has one. To fix a choice, put the conversation in another group with `Ctrl+G`. Picking "No group" there keeps it out of groups for good, so it isn't sorted again.
 
 | Key | Action |
 | --- | --- |

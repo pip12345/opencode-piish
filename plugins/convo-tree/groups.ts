@@ -6,11 +6,11 @@
  * empty string means you took it out of every group, and auto-sorting leaves
  * it alone.
  *
- * Unsorted conversations are sorted by the model selected in the prompt, in
- * one request with their titles and the groups that already exist.
+ * Unsorted conversations are sorted by a small, fast model (see sortModel),
+ * in one request with their titles and the groups that already exist.
  */
 import type { Context } from "@opencode/plugin/tui/context"
-import type { SessionInfo } from "@opencode/client"
+import type { ModelInfo, SessionInfo } from "@opencode/client"
 
 export const GROUP_KEY = "piish.convo-tree.group"
 
@@ -65,18 +65,56 @@ function sortPrompt(todo: readonly SessionInfo[], roots: readonly SessionInfo[])
   ].join("\n")
 }
 
+export type SortModel = {
+  readonly providerID: string
+  readonly id: string
+  readonly variant?: string
+  readonly name: string
+}
+
 /**
- * Sorts unsorted conversations with the model selected in the prompt.
- * `roots` are the first sessions of every conversation, so existing groups
- * can be reused. Returns how many were sorted. Does nothing without a model.
+ * The model that sorts conversations. Sorting only needs titles read and
+ * short names written, so a small, fast model is used when one is set up:
+ * Claude Haiku 5.5 first, then the newest GPT Luna (not its "Fast" kind,
+ * which is the same model at a pricier tier). Without either, the model
+ * selected in the prompt is used. Models are found by name, so this works
+ * whichever provider offers them.
  */
-export async function autoSort(context: Context, roots: readonly SessionInfo[]): Promise<number> {
-  const model = context.ui.model.current()
+export async function sortModel(context: Context): Promise<SortModel | undefined> {
+  let models = context.data.location.model.list()
+  if (!models) {
+    await context.data.location.model.sync().catch(() => undefined)
+    models = context.data.location.model.list() ?? []
+  }
+  const usable = models.filter((m) => m.enabled && m.status !== "deprecated")
+  const pick = (m: ModelInfo): SortModel => ({ providerID: m.providerID, id: m.id, name: m.name })
+
+  const haiku = usable.find((m) => m.name === "Claude Haiku 5.5")
+  if (haiku) return pick(haiku)
+
+  const lunaVersion = (m: ModelInfo) => Number(/^GPT-(\d+(?:\.\d+)?) Luna$/.exec(m.name)?.[1] ?? NaN)
+  const luna = usable
+    .filter((m) => !Number.isNaN(lunaVersion(m)))
+    .sort((a, b) => lunaVersion(b) - lunaVersion(a))[0]
+  if (luna) return pick(luna)
+
+  const current = context.ui.model.current()
+  if (!current) return undefined
+  const info = models.find((m) => m.providerID === current.providerID && m.id === current.modelID)
+  return { providerID: current.providerID, id: current.modelID, variant: current.variant, name: info?.name ?? current.modelID }
+}
+
+/**
+ * Sorts unsorted conversations with `model`. `roots` are the first sessions
+ * of every conversation, so existing groups can be reused. Returns how many
+ * were sorted.
+ */
+export async function autoSort(context: Context, model: SortModel, roots: readonly SessionInfo[]): Promise<number> {
   const todo = unsorted(roots)
-  if (!model || todo.length === 0) return 0
+  if (todo.length === 0) return 0
   const { text } = await context.client.experimental.generate.text({
     prompt: sortPrompt(todo, roots),
-    model: { id: model.modelID, providerID: model.providerID, variant: model.variant },
+    model: { id: model.id, providerID: model.providerID, variant: model.variant },
   })
   const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
   const answer = JSON.parse(json) as Record<string, unknown>
