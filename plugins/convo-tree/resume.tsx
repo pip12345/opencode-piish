@@ -7,8 +7,8 @@
  * typed word. A conversation shows when one of its sessions is working or
  * finished while you were elsewhere (see activity.ts), and how many messages
  * you sent in it. Ctrl+D archives or deletes a whole conversation. Tab hands
- * the typed text to a small model as a question, which looks through what was
- * said (see ask.ts) and replaces the list with the few that fit.
+ * the typed text to a small model as a question (see ask.ts), and the
+ * conversations it picks replace the list.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -143,13 +143,13 @@ export function ResumeView(props: { readonly back: Destination }) {
     }
   }
 
-  /** Tab: asks the model which conversations the typed text could mean. */
+  /** Tab: asks the model which conversations answer the typed text. */
   const ask = async () => {
     const question = filter().trim()
     const families = loaded()?.families
     if (!families || asked()) return
     if (!question) {
-      context.ui.toast.show({ message: "Type what you remember about the conversation first, then press Tab." })
+      context.ui.toast.show({ message: "Type a question or what you remember first, then press Tab." })
       return
     }
     const mine = { question }
@@ -483,7 +483,6 @@ export function ResumeView(props: { readonly back: Destination }) {
               : []),
           ]}
           hints={[
-            ["↑↓", "move"],
             ["←→", "fold (shift: all)"],
             ["enter", "open"],
             ["type", "search"],
@@ -504,7 +503,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             onBackspace: () => search(filter().slice(0, -1)),
           }}
           status={(selected) => {
-            if (asked() && !asked()!.found) return "Looking through what was said… · esc: stop"
+            if (asked() && !asked()!.found) return "Looking through your conversations… · esc: stop"
             if (!selected) {
               if (!filter()) return ""
               return asked()
@@ -522,7 +521,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             const where =
               sessionToOpen(family).id === family.root.id
                 ? "enter: open it"
-                : `enter: open ${asked() ? "the branch it's in" : "where you left off"}, "${oneLine(sessionToOpen(family).title ?? "Untitled", 40)}"`
+                : `enter: open ${sessionToOpen(family).id === family.latest.id ? "where you left off" : "the branch it's in"}, "${oneLine(sessionToOpen(family).title ?? "Untitled", 40)}"`
             return `${news}${where} · ctrl+g: group · ctrl+d: remove`
           }}
           commands={(selected) => [

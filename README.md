@@ -78,7 +78,12 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 
 **Groups can be nested.** The top level stays broad. When 3 or more conversations in a group are about the same game, project or program, sorting puts them in a subgroup. It only looks for that in groups that just got a new conversation, so the rest stay as you left them. It only moves conversations deeper inside their own group, and it nests one level deep. By hand you can go deeper: name a group `Gaming/Minecraft` in `Ctrl+G`. Renaming a group takes its subgroups along, and since you edit the whole path, that also moves it somewhere else.
 
-**Ask for a conversation.** If you don't remember the title, type what you do remember, such as `where did we fix the car brakes`, and press `Tab`. The same model that sorts turns that into search words, those are looked up in everything that was said, and the model picks up to 5 conversations from the matching snippets. Enter opens the branch where it was found. It never reads whole conversations, so a search costs a few thousand tokens. Archived conversations are not searched.
+**Ask about your conversations.** Type a question and press `Tab`, and the model that also does the sorting shows the conversations that fit, each with a short reason. There are two kinds of question:
+
+- **Finding one**, such as `where did we fix the car brakes`. The model turns that into search words, those are looked up in everything that was said, and it picks up to 5 conversations from the matching snippets. Enter opens the branch where it was found.
+- **Judging them**, such as `what can I delete`, `which ones did I leave unfinished` or `my longest chats`. The model gets an overview of your 200 most recently used conversations (title, group, age, how many messages you sent, and the start of the first and last message) and picks up to 20. It only suggests. Removing one is still up to you, with `Ctrl+D`.
+
+It never reads whole conversations, so it can misjudge one. With about 60 conversations a question costs around 4,000 to 6,000 tokens. Archived conversations are left out.
 
 | Key | Action |
 | --- | --- |
@@ -88,7 +93,7 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 | `Shift+←` | Fold everything back to how the list starts |
 | `Enter` | Open the conversation where you left off |
 | Typing | Search, as in pi: shows conversations whose title (or a branch's title) or group contains every typed word. `Backspace` edits the search |
-| `Tab` | Ask the model which conversation you mean by what you typed |
+| `Tab` | Ask the model the question you typed, and show the conversations that fit |
 | `Ctrl+G` | Put the conversation in a group: an existing one, a new one, or none |
 | `Ctrl+R` | Rename the conversation, or on a group, rename the group |
 | `Ctrl+D` | Remove the conversation with all its branches: archive it (can be restored) or delete it permanently. You confirm first |
