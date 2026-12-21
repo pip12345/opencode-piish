@@ -45,6 +45,9 @@ type Row = {
 /** Lines used by the title, the blank line under it, the status and hint lines. */
 const CHROME_LINES = 6
 
+/** Widest a detail gets, in columns, so its lines stay easy to read on a wide screen. */
+const DETAIL_WIDTH = 90
+
 /**
  * Whether a node can be folded. In linear mode a single child is just the
  * next line of the same branch, so only nodes where the tree splits fold.
@@ -126,8 +129,12 @@ export function TreeList(props: {
   }
   readonly onOpen: (node: TreeNode) => void
   readonly onBack: () => void
-  /** More about the selected row, wrapped over up to `lines` lines above the status. That room is always kept. */
-  readonly detail?: { readonly text: (selected: TreeNode | undefined) => string; readonly lines: (width: number) => number }
+  /**
+   * More about the selected row, up to `maxLength` characters, shown right
+   * below the last row. Room for the longest one is always kept free, so the
+   * rows never move when the selection does.
+   */
+  readonly detail?: { readonly text: (selected: TreeNode) => string | undefined; readonly maxLength: number }
   /** Explains the selected row and what the keys do with it. */
   readonly status?: (selected: TreeNode | undefined) => string
   /** Extra commands; each receives the selected node. */
@@ -144,9 +151,12 @@ export function TreeList(props: {
   }
   context.renderer.on("resize", onResize)
   onCleanup(() => context.renderer.off("resize", onResize))
-  // Text width inside the view's side padding.
-  const detailLines = () => props.detail?.lines(Math.max(1, width() - 4)) ?? 0
-  const viewport = () => Math.max(1, height() - CHROME_LINES - detailLines())
+  // 4 is the view's side padding.
+  const detailWidth = () => Math.max(20, Math.min(width() - 4, DETAIL_WIDTH))
+  // Breaking lines between words leaves some of each line unused.
+  const detailLines = () => (props.detail ? Math.ceil(props.detail.maxLength / (detailWidth() * 0.85)) : 0)
+  // One more line keeps the detail apart from the rows.
+  const viewport = () => Math.max(1, height() - CHROME_LINES - (props.detail ? detailLines() + 1 : 0))
 
   // In linear mode an open split is visible from its connectors, so only a
   // folded one gets a marker.
@@ -364,18 +374,18 @@ export function TreeList(props: {
               )
             }}
           </For>
+          <Show when={props.detail}>
+            <box marginTop={1} width={detailWidth()} height={detailLines()} flexShrink={0} overflow="hidden">
+              <text wrapMode="word">
+                <span style={{ fg: theme.text.base }}>{props.detail?.text(selected()!.node) ?? ""}</span>
+              </text>
+            </box>
+          </Show>
         </Show>
       </box>
       <box height={1} />
-      <Show when={props.detail}>
-        <box height={detailLines()} flexShrink={0} overflow="hidden">
-          <text wrapMode="word">
-            <span style={{ fg: theme.text.base }}>{props.detail?.text(selected()?.node) ?? ""}</span>
-          </text>
-        </box>
-      </Show>
       <text wrapMode="none">
-        <span style={{ fg: props.detail ? theme.text.muted : theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
+        <span style={{ fg: theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
       </text>
       <text wrapMode="none">
         <Segments

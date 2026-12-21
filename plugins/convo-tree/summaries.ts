@@ -15,7 +15,7 @@ import { inParallel, loadMessages, patchMetadata, type Family, type SlimMessage 
 
 const SUMMARY_KEY = "piish.convo-tree.summary"
 
-/** Longest summary kept, in characters. /resume reserves room for this much. */
+/** Longest summary kept, in characters. */
 export const MAX_SUMMARY = 240
 /** Conversations per request. Each batch is saved when it's done. */
 const BATCH = 10

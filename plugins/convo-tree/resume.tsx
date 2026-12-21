@@ -9,7 +9,7 @@
  * you sent in it. Ctrl+D archives or deletes a whole conversation. Tab hands
  * the typed text to a small model as a question (see ask.ts), and the
  * conversations it picks replace the list. The selected conversation's short
- * summary (see summaries.ts) is shown under the list, and typing searches it.
+ * summary (see summaries.ts) is shown right below the list, and typing searches it.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -525,10 +525,10 @@ export function ResumeView(props: { readonly back: Destination }) {
           }}
           detail={{
             text: (selected) => {
-              const family = selected ? familiesByKey().get(selected.key) : undefined
-              return (family && summaryOf(family)) ?? ""
+              const family = familiesByKey().get(selected.key)
+              return family && summaryOf(family)
             },
-            lines: (width) => Math.min(4, Math.ceil(MAX_SUMMARY / width)),
+            maxLength: MAX_SUMMARY,
           }}
           status={(selected) => {
             if (asked() && !asked()!.found) return "Looking through your conversations… · esc: stop"
