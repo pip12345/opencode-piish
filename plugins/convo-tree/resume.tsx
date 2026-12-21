@@ -27,6 +27,7 @@ import {
   loadSessions,
   projectForDirectory,
   projectName,
+  rootOf,
   setFavorite,
   type Family,
 } from "./sessions"
@@ -72,6 +73,10 @@ export function ResumeView(props: { readonly back: Destination }) {
   // A project or group seen for the first time (on opening, or made by
   // sorting while the view is open) is folded once, so unfolding it sticks.
   const seen = new Set<string>()
+  // The conversation /resume was opened from, which starts selected, and the
+  // rows it was last inside.
+  let hereKey: string | undefined
+  let hereInside = ""
 
   // The current project is where the view was opened from: the session's
   // project, or else the project containing the TUI's directory.
@@ -96,6 +101,13 @@ export function ResumeView(props: { readonly back: Destination }) {
     )
   }
 
+  /** The rows that must be unfolded for a conversation to show. */
+  const rowsAround = (family: Family): string[] => {
+    if (isFavorite(family)) return [FAVORITES]
+    const { projectID } = family.root
+    return [`p:${projectID}`, ...withParents(groupOf(family.root) ?? "").map((group) => groupKey(projectID, group))]
+  }
+
   const load = async (first: boolean) => {
     try {
       const [sessions, projects] = await Promise.all([loadSessions(context.client), loadProjects(context.client)])
@@ -107,6 +119,18 @@ export function ResumeView(props: { readonly back: Destination }) {
       for (const key of startFolded({ families, projects })) {
         if (!seen.has(key)) next.add(key)
         seen.add(key)
+      }
+      const byID = new Map(sessions.map((s) => [s.id, s]))
+      const from = props.back.type === "session" ? byID.get(props.back.sessionID) : undefined
+      const rootID = from && rootOf(from, byID).id
+      const here = families.find((f) => f.root.id === rootID)
+      if (here) {
+        hereKey = `c:${here.root.id}`
+        const inside = rowsAround(here)
+        // Opened again only when it moves, such as when a new conversation
+        // gets its group, so you can still fold these yourself.
+        if (inside.join("\n") !== hereInside) for (const key of inside) next.delete(key)
+        hereInside = inside.join("\n")
       }
       setCollapsed(next)
       setState({ families, projects })
@@ -570,6 +594,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             ["esc", filter() ? "clear" : "back"],
           ]}
           roots={roots()}
+          initialKey={hereKey}
           collapsed={effectiveCollapsed()}
           onCollapsedChange={changeCollapsed}
           onFoldAll={() => changeCollapsed(startFolded(loaded()!))}
