@@ -395,7 +395,7 @@ export function TreeList(props: {
           <Show when={props.detail}>
             <box marginTop={1} width={detailWidth()} height={detailLines()} flexShrink={0} overflow="hidden">
               <text wrapMode="word">
-                <span style={{ fg: theme.text.base }}>{props.detail?.text(selected()!.node) ?? ""}</span>
+                <span style={{ fg: theme.text.muted }}>{props.detail?.text(selected()!.node) ?? ""}</span>
               </text>
             </box>
           </Show>
