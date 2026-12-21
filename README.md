@@ -11,6 +11,7 @@ Each plugin and skill is independent. Install the ones you want.
 | [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
 | [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
 | [web-to-file](#web-to-file) | Large web search and fetch results go to a file, and the model gets an outline instead |
+| [audio-drop](#audio-drop) | Audio files dropped into the prompt are attached, so a model that can hear audio listens to them |
 | [find-session](#find-session) (skill) | Ask the agent to find a past conversation by what was said in it |
 
 ## Requirements
@@ -44,11 +45,11 @@ Then tell OpenCode about them. Paths are relative to the config folder. Plugins 
 }
 ```
 
-handoff and web-to-file also run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads handoff's TUI part automatically:
+handoff, web-to-file and audio-drop run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads handoff's TUI part automatically:
 
 ```jsonc
 {
-  "plugins": ["./handoff", "./web-to-file"]
+  "plugins": ["./handoff", "./web-to-file", "./audio-drop"]
 }
 ```
 
@@ -198,6 +199,17 @@ Results (line: heading):
 
 Files live under `~/.local/share/opencode/piish-web-to-file/`, one folder per session, and folders unused for 7 days are deleted when the plugin loads. Calls made from a Code Mode script are left alone, since the script gets the result, not the model.
 
+## audio-drop
+
+Dropping a file on a terminal only pastes its path. A model that can hear audio, such as GPT-6.3 Astra, may then run Whisper or other shell tools on the file and answer without ever listening to it.
+
+audio-drop looks for audio file paths in your message and attaches those files, so the model gets the sound itself. Your text stays as you typed it. Paths can be absolute, start with `~/`, or be `file://` URLs, and spaces can be quoted or escaped.
+
+- The model has to support audio input. With one that doesn't, OpenCode tells the model it can't hear the file.
+- `mp3`, `wav`, `m4a`, `ogg`, `oga` and `opus` files are attached. Other formats are left as a path.
+- Files over 20 MiB are left as a path, because OpenCode rejects larger attachments.
+- OpenAI accepts at most 20 minutes per recording. audio-drop doesn't check the length, so split longer ones first.
+
 ## find-session
 
 A skill, so it's for the agent rather than a command. Ask something like "find the convo where we talked about SELinux volume mounts", and the agent runs the skill's search script and reports matching sessions with their titles, IDs, dates, and snippets.
@@ -221,6 +233,7 @@ scripts/tui-test.py check the convo-tree views in a real TUI
 skills/
   find-session/    search session contents (SKILL.md + scripts/search.py)
 plugins/
+  audio-drop/      attach audio files named in a prompt
   convo-tree/      /resume and /tree
   ctx-bar/         footer bars
   esc-interrupt/   one-press Esc
