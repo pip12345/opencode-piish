@@ -178,9 +178,10 @@ def check_tree(t: Checks) -> None:
         return
     if not t.check("/tree opens", tui.wait_for(r"^\s+Tree  ", 15)):
         return
+    # The title can be on screen before the rows and hints are.
+    t.check("/tree hint line offers type-to-search", tui.wait_for(r"type search", 5))
+    t.check("/tree marks where you are with ●", tui.wait_for(r"● ", 5))
     here = next((line for line in tui.lines() if "● " in line), None)
-    t.check("/tree marks where you are with ●", here)
-    t.check("/tree hint line offers type-to-search", "type search" in tui.text())
 
     tui.press(*"zqxjzqxj")
     t.check("/tree reports no match", tui.wait_for(r'No messages match "zqxjzqxj"', 5))
