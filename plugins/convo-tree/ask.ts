@@ -15,6 +15,7 @@ import type { SessionInfo } from "@opencode/client"
 import { groupOf } from "./groups"
 import { oneLine, timeAgo } from "./list"
 import { askJSON, type SmallModel } from "./model"
+import { summaryOf } from "./summaries"
 import { countMessages, inParallel, loadMessages, type Family } from "./sessions"
 
 /** Conversations shown to the model with snippets, and how many snippets each. */
@@ -29,7 +30,7 @@ const MAX_WORDS = 10
 /** For judging: conversations in the overview, the most recently used ones, and how many can be picked. */
 const MAX_OVERVIEW = 200
 const MAX_JUDGED = 20
-/** Characters of the first and last message in the overview. */
+/** Characters of the first and last message in the overview, for a conversation without a summary. */
 const OVERVIEW_TEXT = 120
 
 export type Found = {
@@ -190,8 +191,13 @@ async function judgeAll(
     .map((family) => ({ family, session: family.latest }))
   const entries = new Map<Family, string[]>()
   await inParallel(shown, async ({ family, session }) => {
-    const said = (await loadMessages(context.client, session).catch(() => [])).filter((m) => m.text?.trim())
     const count = await countMessages(context.client, family.members).catch(() => undefined)
+    const summary = summaryOf(family)
+    if (summary) {
+      entries.set(family, [...(count === undefined ? [] : [`   messages they sent: ${count}`]), `   ${summary}`])
+      return
+    }
+    const said = (await loadMessages(context.client, session).catch(() => [])).filter((m) => m.text?.trim())
     const first = said.find((m) => m.type === "user")
     const last = said.at(-1)
     entries.set(family, [
@@ -211,7 +217,7 @@ async function judgeAll(
       "",
       question,
       "",
-      "All of their conversations, with the group each is in, when it was last used, and how it starts and ends:",
+      "All of their conversations, with the group each is in, when it was last used, and a summary or how it starts and ends:",
       ...shown.flatMap(({ family }, i) => [`${i + 1}. ${describe(family)}`, ...entries.get(family)!]),
       "",
       `Pick the ones that answer the question, best first, at most ${MAX_JUDGED}. You only see a small part of each`,

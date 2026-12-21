@@ -3,12 +3,13 @@
  * group (see groups.ts). Forks are folded into their conversation (see
  * sessions.ts), and Enter opens whichever session of the conversation was
  * used last. /tree shows the forks themselves. Like pi, typing filters to
- * conversations whose title (or a fork's title) or group contains every
- * typed word. A conversation shows when one of its sessions is working or
+ * conversations whose title (or a fork's title), group or summary contains
+ * every typed word. A conversation shows when one of its sessions is working or
  * finished while you were elsewhere (see activity.ts), and how many messages
  * you sent in it. Ctrl+D archives or deletes a whole conversation. Tab hands
  * the typed text to a small model as a question (see ask.ts), and the
- * conversations it picks replace the list.
+ * conversations it picks replace the list. The selected conversation's short
+ * summary (see summaries.ts) is shown under the list, and typing searches it.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -31,11 +32,12 @@ import { findConversations, type Found } from "./ask"
 import { autoSort, cleanPath, groupOf, isInside, setGroup, unsorted, withParents } from "./groups"
 import { smallModel, type SmallModel } from "./model"
 import { isPending } from "./pending"
+import { MAX_SUMMARY, summarize, summaryOf, unsummarized } from "./summaries"
 
 type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
 
-/** One auto-sort at a time per TUI, however often /resume is opened meanwhile. */
-let sorting = false
+/** Sorting and summarizing run once at a time per TUI, however often /resume is opened meanwhile. */
+let organizing = false
 
 const groupKey = (projectID: string, group: string) => `g:${projectID}:${group}`
 
@@ -45,6 +47,7 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [filter, setFilter] = createSignal("")
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [sortingCount, setSortingCount] = createSignal(0)
+  const [summarizingCount, setSummarizingCount] = createSignal(0)
   // Shown in the header, so you can see which model sorts and searches.
   const [model, setModel] = createSignal<SmallModel>()
   // A question asked with Tab. It has no `found` while the model is looking.
@@ -98,7 +101,7 @@ export function ResumeView(props: { readonly back: Destination }) {
       setCollapsed(next)
       setState({ families, projects })
       void countAll(families)
-      if (first) void sortNew(families)
+      if (first) void organize(families)
     } catch (error) {
       setState({ error: errorMessage(error) })
     }
@@ -123,23 +126,39 @@ export function ResumeView(props: { readonly back: Destination }) {
       },
     )
 
-  /** Files conversations that aren't in a group yet, then shows the result. */
-  const sortNew = async (families: readonly Family[]) => {
+  /**
+   * Files conversations that aren't in a group yet, then summarizes the ones
+   * that need it, showing each result. One after the other, because both write
+   * to a session's metadata, and writing at once could lose one of the two.
+   */
+  const organize = async (families: readonly Family[]) => {
     const roots = families.map((f) => f.root)
     const count = unsorted(roots).length
-    if (sorting) return
-    sorting = true
+    if (organizing) return
+    organizing = true
+    let title = "Sorting into groups failed"
     try {
       const sorter = await smallModel(context)
       setModel(sorter)
-      if (!sorter || count === 0) return
-      setSortingCount(count)
-      if ((await autoSort(context, sorter, roots)) > 0) await load(false)
+      if (!sorter) return
+      if (count > 0) {
+        setSortingCount(count)
+        if ((await autoSort(context, sorter, roots)) > 0) await load(false)
+        setSortingCount(0)
+      }
+      title = "Summarizing failed"
+      // One that is still working gets its summary once it's done.
+      const working = new Set<Family>()
+      await Promise.all(families.map(async (f) => (await isWorking(context, f.latest.id)) && working.add(f)))
+      const todo = await unsummarized(context, families.filter((f) => !working.has(f)))
+      setSummarizingCount(todo.length)
+      await summarize(context, sorter, todo, () => load(false))
     } catch (error) {
-      context.ui.toast.show({ title: "Sorting into groups failed", message: errorMessage(error), variant: "error" })
+      context.ui.toast.show({ title, message: errorMessage(error), variant: "error" })
     } finally {
-      sorting = false
+      organizing = false
       setSortingCount(0)
+      setSummarizingCount(0)
     }
   }
 
@@ -201,9 +220,9 @@ export function ResumeView(props: { readonly back: Destination }) {
     if (!value) return { roots: [] as TreeNode[], groups, paths }
     const tokens = filter().toLowerCase().split(/\s+/).filter(Boolean)
     const matches = (family: Family) => {
-      const group = (groupOf(family.root) ?? "").toLowerCase()
+      const shared = `${groupOf(family.root) ?? ""}\n${summaryOf(family) ?? ""}`
       return family.members.some((s) => {
-        const text = `${s.title ?? ""}\n${group}`.toLowerCase()
+        const text = `${s.title ?? ""}\n${shared}`.toLowerCase()
         return tokens.every((token) => text.includes(token))
       })
     }
@@ -476,7 +495,9 @@ export function ResumeView(props: { readonly back: Destination }) {
                   {
                     text: sortingCount()
                       ? `   sorting ${sortingCount()} conversation${sortingCount() === 1 ? "" : "s"} into groups with ${model()!.name}…`
-                      : `   groups sorted by ${model()!.name}`,
+                      : summarizingCount()
+                        ? `   summarizing ${summarizingCount()} conversation${summarizingCount() === 1 ? "" : "s"} with ${model()!.name}…`
+                      : `   groups and summaries by ${model()!.name}`,
                     tone: "muted",
                   } as const,
                 ]
@@ -501,6 +522,13 @@ export function ResumeView(props: { readonly back: Destination }) {
           search={{
             onType: (text) => search(filter() + text),
             onBackspace: () => search(filter().slice(0, -1)),
+          }}
+          detail={{
+            text: (selected) => {
+              const family = selected ? familiesByKey().get(selected.key) : undefined
+              return (family && summaryOf(family)) ?? ""
+            },
+            lines: (width) => Math.min(4, Math.ceil(MAX_SUMMARY / width)),
           }}
           status={(selected) => {
             if (asked() && !asked()!.found) return "Looking through your conversations… · esc: stop"

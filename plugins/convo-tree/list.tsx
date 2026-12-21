@@ -126,6 +126,8 @@ export function TreeList(props: {
   }
   readonly onOpen: (node: TreeNode) => void
   readonly onBack: () => void
+  /** More about the selected row, wrapped over up to `lines` lines above the status. That room is always kept. */
+  readonly detail?: { readonly text: (selected: TreeNode | undefined) => string; readonly lines: (width: number) => number }
   /** Explains the selected row and what the keys do with it. */
   readonly status?: (selected: TreeNode | undefined) => string
   /** Extra commands; each receives the selected node. */
@@ -134,11 +136,17 @@ export function TreeList(props: {
   const context = usePlugin()
   const theme = context.theme
 
+  const [width, setWidth] = createSignal(context.renderer.width)
   const [height, setHeight] = createSignal(context.renderer.height)
-  const onResize = (_width: number, next: number) => setHeight(next)
+  const onResize = (nextWidth: number, nextHeight: number) => {
+    setWidth(nextWidth)
+    setHeight(nextHeight)
+  }
   context.renderer.on("resize", onResize)
   onCleanup(() => context.renderer.off("resize", onResize))
-  const viewport = () => Math.max(1, height() - CHROME_LINES)
+  // Text width inside the view's side padding.
+  const detailLines = () => props.detail?.lines(Math.max(1, width() - 4)) ?? 0
+  const viewport = () => Math.max(1, height() - CHROME_LINES - detailLines())
 
   // In linear mode an open split is visible from its connectors, so only a
   // folded one gets a marker.
@@ -359,8 +367,15 @@ export function TreeList(props: {
         </Show>
       </box>
       <box height={1} />
+      <Show when={props.detail}>
+        <box height={detailLines()} flexShrink={0} overflow="hidden">
+          <text wrapMode="word">
+            <span style={{ fg: theme.text.base }}>{props.detail?.text(selected()?.node) ?? ""}</span>
+          </text>
+        </box>
+      </Show>
       <text wrapMode="none">
-        <span style={{ fg: theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
+        <span style={{ fg: props.detail ? theme.text.muted : theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
       </text>
       <text wrapMode="none">
         <Segments

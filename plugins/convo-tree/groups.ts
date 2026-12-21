@@ -18,6 +18,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { askJSON, type SmallModel } from "./model"
+import { patchMetadata } from "./sessions"
 
 export const GROUP_KEY = "piish.convo-tree.group"
 const PLACED_KEY = "piish.convo-tree.group-placed"
@@ -54,23 +55,17 @@ export const isInside = (path: string, group: string) => path === group || path.
 
 /**
  * Puts a conversation in a group, or in none with "". `placed` marks it as
- * your own choice, which sorting leaves alone. Reads the metadata fresh and
- * keeps the rest.
+ * your own choice, which sorting leaves alone.
  */
-export async function setGroup(
+export function setGroup(
   context: Context,
   sessionID: string,
   group: string,
   options: { readonly placed?: boolean } = {},
 ): Promise<void> {
-  const session = await context.client.session.get({ sessionID })
-  await context.client.session.update({
-    sessionID,
-    metadata: {
-      ...(session.metadata ?? {}),
-      [GROUP_KEY]: group,
-      ...(options.placed ? { [PLACED_KEY]: true } : {}),
-    } as never,
+  return patchMetadata(context.client, sessionID, {
+    [GROUP_KEY]: group,
+    ...(options.placed ? { [PLACED_KEY]: true } : {}),
   })
 }
 

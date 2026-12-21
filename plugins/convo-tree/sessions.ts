@@ -55,6 +55,16 @@ export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[
   return sessions
 }
 
+/** Changes some of a session's metadata. Reads it fresh and keeps the rest. */
+export async function patchMetadata(
+  client: OpenCodeClient,
+  sessionID: string,
+  patch: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const session = await client.session.get({ sessionID })
+  await client.session.update({ sessionID, metadata: { ...(session.metadata ?? {}), ...patch } as never })
+}
+
 /** The parts of a stored message the views use. */
 export type SlimMessage = {
   readonly id: string
