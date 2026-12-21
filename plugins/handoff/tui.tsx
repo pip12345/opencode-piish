@@ -25,7 +25,9 @@ export default Plugin.define({
       if (!focus) return
       try {
         // Metadata is replaced as a whole, so keep whatever else is in it.
-        const metadata = context.data.session.get(sessionID)?.metadata ?? {}
+        // It is read from the server, because the TUI's cached copy can be
+        // out of date, and writing that back would undo newer changes.
+        const { metadata = {} } = await context.client.session.get({ sessionID })
         await context.client.session.update({ sessionID, metadata: { ...metadata, [FOCUS_KEY]: focus } as never })
         const request = await context.client.session.compact({ sessionID })
         watchOutcome(sessionID, request.id)
