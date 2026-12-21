@@ -8,9 +8,11 @@
  * out of every group.
  *
  * A small model does the sorting (see model.ts), in one request with every
- * title and group. It files unsorted conversations, and it may move one it
- * filed earlier deeper, once enough of a group is about the same thing to get
- * a subgroup. It never moves a conversation you placed yourself, which
+ * title and group. It files unsorted conversations. In a group that gets a
+ * new one, it may also move earlier ones into a subgroup, once enough of them
+ * are about the same thing. Other groups stay as they are: these moves are
+ * never undone, so rechecking every group each time would slowly pile up
+ * doubtful subgroups. It never moves a conversation you placed yourself, which
  * PLACED_KEY marks.
  */
 import type { Context } from "@opencode/plugin/tui/context"
@@ -96,11 +98,11 @@ function sortPrompt(todo: readonly SessionInfo[], filed: readonly SessionInfo[])
     "1. Give every new conversation a group. Reuse an existing one whenever it fits. Otherwise make a new one: 1 to 3",
     '   words, broad enough to hold similar conversations later (for example "Linux desktop", not "KDE trash fix").',
     "   Aim for a handful of broad groups, not one per conversation.",
-    `2. When at least ${MIN_SUBGROUP} conversations in a group, new ones included, are about the same specific game, project,`,
-    '   product or program, put all of those in a subgroup named after it, written as "Group/Subgroup" (for example',
-    '   "Gaming/Minecraft"). This can move conversations that are already in the group. Only do this for one clear,',
-    "   specific thing they share, not for a looser theme. Leave the rest of the group where it is. Subgroups can't",
-    "   have subgroups.",
+    "2. Then look again at each group that got a new conversation, and only those. Go through all of its conversations,",
+    `   old and new. When at least ${MIN_SUBGROUP} of them are about the same specific game, project, product or program, put all of`,
+    '   those in a subgroup named after it, written as "Group/Subgroup" (for example "Gaming/Minecraft"). Only do this',
+    "   for one clear, specific thing they share, not for a looser theme. Leave the rest of the group where it is.",
+    "   Subgroups can't have subgroups.",
     "",
     "Answer with only a JSON object from number to group. Include every new conversation, and of the others only the",
     'ones that move into a subgroup. Example: {"1": "Cars", "2": "Gaming/Minecraft", "14": "Gaming/Minecraft"}',
@@ -119,6 +121,9 @@ export async function autoSort(context: Context, model: SmallModel, roots: reado
   const answer = (await askJSON(context, model, sortPrompt(todo, filed))) as Record<string, unknown>
 
   const moves = new Map<SessionInfo, string>()
+  // Top-level groups that got a new conversation. `todo` comes first below,
+  // so this is complete by the time filed conversations are looked at.
+  const touched = new Set<string>()
   ;[...todo, ...filed].forEach((session, i) => {
     const value = answer[String(i + 1)]
     if (typeof value !== "string") return
@@ -128,8 +133,12 @@ export async function autoSort(context: Context, model: SmallModel, roots: reado
       .join("/")
     if (!to) return
     const from = groupOf(session)
-    // A filed conversation can only go deeper inside its own group.
-    if (from && (to === from || !isInside(to, from) || session.metadata?.[PLACED_KEY] === true)) return
+    // A filed conversation can only go deeper inside its own group, and only
+    // when that group got a new one.
+    if (from) {
+      const allowed = to !== from && isInside(to, from) && touched.has(segments(from)[0])
+      if (!allowed || session.metadata?.[PLACED_KEY] === true) return
+    } else touched.add(segments(to)[0])
     moves.set(session, to)
   })
 

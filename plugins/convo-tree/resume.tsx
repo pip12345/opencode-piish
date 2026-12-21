@@ -251,16 +251,18 @@ export function ResumeView(props: { readonly back: Destination }) {
       return { roots, groups, paths }
     }
 
-    // Inside a project or a group, groups and conversations are listed
-    // together, most recently used first, so new conversations stay on top.
-    // `depth` is how many groups deep this level is.
+    // Every level is sorted by most recently used. Inside a group, its
+    // subgroups come before its conversations, so they are easy to spot.
+    // Directly in a project the two are mixed: there are many groups there,
+    // and a new conversation that isn't sorted yet would end up below them
+    // all. `depth` is how many groups deep this level is.
     const childNodes = (projectID: string, families: readonly Family[], depth: number): TreeNode[] => {
       const byGroup = new Map<string, Family[]>()
-      const items: { readonly active: number; readonly node: TreeNode }[] = []
+      const items: { readonly active: number; readonly isGroup: boolean; readonly node: TreeNode }[] = []
       for (const family of families) {
         const group = withParents(groupOf(family.root) ?? "")[depth]
         if (group) byGroup.set(group, [...(byGroup.get(group) ?? []), family])
-        else items.push({ active: family.lastActive, node: conversationNode(family) })
+        else items.push({ active: family.lastActive, isGroup: false, node: conversationNode(family) })
       }
       for (const [path, members] of byGroup) {
         const key = groupKey(projectID, path)
@@ -268,6 +270,7 @@ export function ResumeView(props: { readonly back: Destination }) {
         const news = activity.among(members.flatMap((f) => f.members.map((s) => s.id)))
         items.push({
           active: latest(members),
+          isGroup: true,
           node: {
             key,
             label: [
@@ -282,7 +285,10 @@ export function ResumeView(props: { readonly back: Destination }) {
           },
         })
       }
-      return items.sort((a, b) => b.active - a.active).map((item) => item.node)
+      const groupsFirst = depth > 0
+      return items
+        .sort((a, b) => (groupsFirst ? Number(b.isGroup) - Number(a.isGroup) : 0) || b.active - a.active)
+        .map((item) => item.node)
     }
 
     const roots = [...byProject.entries()]
