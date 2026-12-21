@@ -197,10 +197,11 @@ With esc-interrupt, one press of Esc stops the reply. Your message stays in the 
 Pi-style bars in the prompt footer:
 
 ```
-ctx ━━━━━━━─── 184k/272k   anthropic 5h ━━━━────── 42% ↻ 2h10m   7d ━─────── 7% ↻ 5d
+ctx ━━━━━━━─── 184k/272k  ~$1.04   anthropic 5h ━━━━────── 42% ↻ 2h10m   7d ━─────── 7% ↻ 5d
 ```
 
 - **ctx**: tokens in the current context window, out of the selected model's limit. It counts the same way as OpenCode's own footer.
+- **Cost**: what the session and its subagents cost so far. OpenCode records no cost for models used through a subscription, so for Claude and OpenAI models ctx-bar works out what the same tokens would cost by API. `~` means the amount is such an estimate, and `+` means some messages used a model without a known price and aren't counted. Prices come from [models.dev](https://models.dev), downloaded once a day. Nothing about you or your sessions is sent. If the download fails, the last saved prices are used, and without any the cost is left out. The cost counts up as steps finish, and after a reply it briefly shows what that reply added, such as `Δ +$0.07`.
 - **Quota**: usage windows for the provider of the current model, with time until reset. This part needs `@slkiser/opencode-quota`, which does the fetching. ctx-bar only reads its latest snapshot.
 
 ## web-to-file
