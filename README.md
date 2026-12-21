@@ -78,6 +78,10 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 
 **Groups can be nested.** The top level stays broad. When 3 or more conversations in a group are about the same game, project or program, sorting puts them in a subgroup. It only looks for that in groups that just got a new conversation, so the rest stay as you left them. It only moves conversations deeper inside their own group, and it nests one level deep. By hand you can go deeper: name a group `Gaming/Minecraft` in `Ctrl+G`. Renaming a group takes its subgroups along, and since you edit the whole path, that also moves it somewhere else.
 
+**Favorites.** `Ctrl+F` makes a conversation a favorite. Favorites from every project are listed together at the top, instead of in their project and group. They keep their group, so they go back there when you remove the star. When you ask what can be deleted (see below), favorites are never suggested.
+
+**Latest first.** `Ctrl+L` switches to one flat list of every conversation from every project, most recently used first, with its group behind the title and a `★` on favorites. Press it again to go back to groups. `/resume` opens in the view you used last, until OpenCode restarts.
+
 **Short summaries.** Select a conversation and a few lines right below the list say what it was about, what came out of it and what is still open. They're written when `/resume` opens, for conversations that have no summary yet or got new messages since, by the same model that does the sorting. It gets excerpts, not whole conversations: the first message, a few of yours from the middle, and the last few. That's a few hundred tokens per conversation. A conversation that's still working gets its summary the next time. The first time covers up to 75 conversations, and the rest follow on later openings. This means excerpts of your conversations go to that model's provider, whichever model you had them with.
 
 **Ask about your conversations.** Type a question and press `Tab`, and the model that also does the sorting shows the conversations that fit, each with a short reason. There are two kinds of question:
@@ -96,6 +100,8 @@ It never reads whole conversations, so it can misjudge one. With about 60 conver
 | `Enter` | Open the conversation where you left off |
 | Typing | Search, as in pi: shows conversations whose title (or a branch's title), group or summary contains every typed word. `Backspace` edits the search |
 | `Tab` | Ask the model the question you typed, and show the conversations that fit |
+| `Ctrl+L` | Switch between groups and one flat list, latest first |
+| `Ctrl+F` | Make the conversation a favorite, or stop it being one |
 | `Ctrl+G` | Put the conversation in a group: an existing one, a new one, or none |
 | `Ctrl+R` | Rename the conversation, or on a group, rename the group |
 | `Ctrl+D` | Remove the conversation with all its branches: archive it (can be restored) or delete it permanently. You confirm first |
@@ -166,7 +172,7 @@ before:  A ─ B ─ C ─ D          after cutting at B:  A
 
 Labels are stored in the metadata of the session that owns the message, so they show up wherever that conversation is opened.
 
-Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries two marks in its session metadata. The "pending" mark means it's deleted if you leave it with nothing of its own, and convo-tree leaves it out of `/tree` and `/resume` while it's there. The "unnamed" mark means it still has the conversation's own title, and your first message there names it. OpenCode's own `/sessions` list does show a pending fork while you're there. Apart from labels, groups and summaries, these marks are the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation, unless you compacted it.
+Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries two marks in its session metadata. The "pending" mark means it's deleted if you leave it with nothing of its own, and convo-tree leaves it out of `/tree` and `/resume` while it's there. The "unnamed" mark means it still has the conversation's own title, and your first message there names it. OpenCode's own `/sessions` list does show a pending fork while you're there. Apart from labels, groups, favorites and summaries, these marks are the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation, unless you compacted it.
 
 ## handoff
 

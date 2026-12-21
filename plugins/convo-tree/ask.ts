@@ -16,7 +16,7 @@ import { groupOf } from "./groups"
 import { oneLine, timeAgo } from "./list"
 import { askJSON, type SmallModel } from "./model"
 import { summaryOf } from "./summaries"
-import { countMessages, inParallel, loadMessages, type Family } from "./sessions"
+import { countMessages, inParallel, isFavorite, loadMessages, type Family } from "./sessions"
 
 /** Conversations shown to the model with snippets, and how many snippets each. */
 const MAX_CANDIDATES = 20
@@ -185,7 +185,8 @@ async function judgeAll(
   question: string,
   cleanup: boolean,
 ): Promise<Found[]> {
-  const shown = [...families]
+  const shown = families
+    .filter((family) => !(cleanup && isFavorite(family)))
     .sort((a, b) => b.lastActive - a.lastActive)
     .slice(0, MAX_OVERVIEW)
     .map((family) => ({ family, session: family.latest }))

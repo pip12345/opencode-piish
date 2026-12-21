@@ -8,7 +8,9 @@
  * finished while you were elsewhere (see activity.ts), and how many messages
  * you sent in it. Ctrl+D archives or deletes a whole conversation. Tab hands
  * the typed text to a small model as a question (see ask.ts), and the
- * conversations it picks replace the list. The selected conversation's short
+ * conversations it picks replace the list. Favorites (Ctrl+F) are listed
+ * above the projects instead of in their group. Ctrl+L switches to one flat
+ * list of every conversation, latest first. The selected conversation's short
  * summary (see summaries.ts) is shown right below the list, and typing searches it.
  */
 import { usePlugin } from "@opencode/plugin/tui"
@@ -20,10 +22,12 @@ import {
   buildFamilies,
   countMessages,
   inParallel,
+  isFavorite,
   loadProjects,
   loadSessions,
   projectForDirectory,
   projectName,
+  setFavorite,
   type Family,
 } from "./sessions"
 import { errorMessage, renameSession } from "./actions"
@@ -39,12 +43,18 @@ type Loaded = { readonly families: readonly Family[]; readonly projects: readonl
 /** Sorting and summarizing run once at a time per TUI, however often /resume is opened meanwhile. */
 let organizing = false
 
+/** The view last chosen with Ctrl+L, so /resume opens the same way again until OpenCode restarts. */
+let lastFlat = false
+
+const FAVORITES = "favorites"
+
 const groupKey = (projectID: string, group: string) => `g:${projectID}:${group}`
 
 export function ResumeView(props: { readonly back: Destination }) {
   const context = usePlugin()
   const [state, setState] = createSignal<Loaded | { error: string } | undefined>()
   const [filter, setFilter] = createSignal("")
+  const [flat, setFlat] = createSignal(lastFlat)
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [sortingCount, setSortingCount] = createSignal(0)
   const [summarizingCount, setSummarizingCount] = createSignal(0)
@@ -229,23 +239,28 @@ export function ResumeView(props: { readonly back: Destination }) {
     const current = currentProjectID(value.projects)
     const projects = new Map(value.projects.map((p) => [p.id, p]))
 
+    const matching = value.families.filter(matches)
     const byProject = new Map<string, Family[]>()
-    for (const family of value.families) {
-      if (!matches(family)) continue
+    for (const family of matching) {
+      if (isFavorite(family)) continue
       const list = byProject.get(family.root.projectID) ?? []
       list.push(family)
       byProject.set(family.root.projectID, list)
     }
     const latest = (families: readonly Family[]) => Math.max(...families.map((f) => f.lastActive))
 
-    const conversationNode = (family: Family, why?: string): TreeNode => {
+    const latestFirst = (families: readonly Family[]) => [...families].sort((a, b) => b.lastActive - a.lastActive)
+
+    /** `note` is shown after the title. `star` marks a favorite, for lists that mix them with others. */
+    const conversationNode = (family: Family, options: { note?: string; star?: boolean } = {}): TreeNode => {
       const forks = family.members.length - 1
       const count = counts().get(family.root.id)
       return {
         key: `c:${family.root.id}`,
         label: [
+          ...(options.star && isFavorite(family) ? [{ text: "★ ", tone: "label" } as const] : []),
           { text: oneLine(family.root.title ?? "Untitled"), tone: "base" },
-          ...(why ? [{ text: `  ${why}`, tone: "muted" } as const] : []),
+          ...(options.note ? [{ text: `  ${options.note}`, tone: "muted" } as const] : []),
         ],
         meta: [
           ...familyActivity(family).flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
@@ -265,9 +280,22 @@ export function ResumeView(props: { readonly back: Destination }) {
       // Looked up again by ID, so a pick you removed disappears.
       const roots = found.flatMap(({ family, why }) => {
         const now = familiesByKey().get(`c:${family.root.id}`)
-        return now ? [conversationNode(now, why)] : []
+        return now ? [conversationNode(now, { note: why, star: true })] : []
       })
       return { roots, groups, paths }
+    }
+
+    if (flat()) {
+      // Says where each one is filed, since the rows around it no longer do.
+      const place = ({ root }: Family) =>
+        [root.projectID === current ? "" : projectName(projects.get(root.projectID), root.projectID), groupOf(root)]
+          .filter(Boolean)
+          .join(" · ")
+      return {
+        roots: latestFirst(matching).map((family) => conversationNode(family, { note: place(family), star: true })),
+        groups,
+        paths,
+      }
     }
 
     // Every level is sorted by most recently used. Inside a group, its
@@ -335,7 +363,16 @@ export function ResumeView(props: { readonly back: Destination }) {
           children: childNodes(projectID, families, 0),
         } satisfies TreeNode
       })
-    return { roots, groups, paths }
+    const favorites = latestFirst(matching.filter(isFavorite))
+    const favoritesNode: TreeNode = {
+      key: FAVORITES,
+      label: [
+        { text: "★ Favorites", tone: "label", bold: true },
+        { text: `  ${favorites.length}`, tone: "muted" },
+      ],
+      children: favorites.map((family) => conversationNode(family)),
+    }
+    return { roots: favorites.length > 0 ? [favoritesNode, ...roots] : roots, groups, paths }
   })
   const roots = () => tree().roots
   const groupPath = (key: string | undefined) => (key ? tree().groups.get(key) : undefined)
@@ -371,6 +408,22 @@ export function ResumeView(props: { readonly back: Destination }) {
   const back = () => {
     if (filter()) search("")
     else context.ui.router.navigate(backTo())
+  }
+
+  /** Ctrl+F: makes the conversation a favorite, or stops it being one. */
+  const toggleFavorite = async (family: Family) => {
+    try {
+      await setFavorite(context.client, family, !isFavorite(family))
+      await load(false)
+    } catch (error) {
+      context.ui.toast.show({ title: "Changing the favorite failed", message: errorMessage(error), variant: "error" })
+    }
+  }
+
+  /** Ctrl+L: switches between groups and one flat list. */
+  const toggleFlat = () => {
+    lastFlat = !flat()
+    setFlat(lastFlat)
   }
 
   const NEW = { new: true } as const
@@ -476,6 +529,7 @@ export function ResumeView(props: { readonly back: Destination }) {
         <TreeList
           title={[
             { text: "Resume", tone: "accent", bold: true },
+            ...(flat() && !filter() ? [{ text: "   latest first", tone: "muted" } as const] : []),
             ...(filter()
               ? [
                   { text: "   search: ", tone: "muted" } as const,
@@ -504,13 +558,11 @@ export function ResumeView(props: { readonly back: Destination }) {
               : []),
           ]}
           hints={[
-            ["←→", "fold (shift: all)"],
+            ...(flat() ? [] : [["←→", "fold (shift: all)"] as const]),
             ["enter", "open"],
             ["type", "search"],
             ["tab", "ask"],
-            ["ctrl+g", "group"],
-            ["ctrl+r", "rename"],
-            ["ctrl+d", "remove"],
+            ["ctrl+l", flat() ? "groups" : "latest first"],
             ["esc", filter() ? "clear" : "back"],
           ]}
           roots={roots()}
@@ -541,6 +593,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             if (groupPath(selected.key))
               return `Group · enter: fold or unfold · shift+→: open everything in it · ctrl+r: rename the group`
             const family = familiesByKey().get(selected.key)
+            if (selected.key === FAVORITES) return "Your favorites, from every project · enter: fold or unfold"
             if (!family) {
               const path = tree().paths.get(selected.key)
               return `Project${path ? ` in ${path}` : ""} · enter: fold or unfold`
@@ -550,10 +603,19 @@ export function ResumeView(props: { readonly back: Destination }) {
               sessionToOpen(family).id === family.root.id
                 ? "enter: open it"
                 : `enter: open ${sessionToOpen(family).id === family.latest.id ? "where you left off" : "the branch it's in"}, "${oneLine(sessionToOpen(family).title ?? "Untitled", 40)}"`
-            return `${news}${where} · ctrl+g: group · ctrl+d: remove`
+            const star = isFavorite(family) ? "unfavorite" : "favorite"
+            return `${news}${where} · ctrl+f: ${star} · ctrl+g: group · ctrl+r: rename · ctrl+d: remove`
           }}
           commands={(selected) => [
             { bind: "tab", run: () => void ask() },
+            { bind: "ctrl+l", run: toggleFlat },
+            {
+              bind: "ctrl+f",
+              run: () => {
+                const family = selected ? familiesByKey().get(selected.key) : undefined
+                if (family) void toggleFavorite(family)
+              },
+            },
             {
               bind: "ctrl+d",
               run: () => {

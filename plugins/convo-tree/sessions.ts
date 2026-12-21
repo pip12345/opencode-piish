@@ -55,7 +55,7 @@ export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[
   return sessions
 }
 
-/** Changes some of a session's metadata. Reads it fresh and keeps the rest. */
+/** Changes some of a session's metadata. Reads it fresh and keeps the rest. An undefined value removes its key. */
 export async function patchMetadata(
   client: OpenCodeClient,
   sessionID: string,
@@ -170,6 +170,14 @@ export function buildFamilies(sessions: readonly SessionInfo[]): Family[] {
     return { root: byID.get(rootID)!, members, latest, lastActive: lastActive(latest) }
   })
 }
+
+/** Marks a favorite conversation, in the metadata of its first session. */
+const FAVORITE_KEY = "piish.convo-tree.favorite"
+
+export const isFavorite = (family: Family): boolean => family.root.metadata?.[FAVORITE_KEY] === true
+
+export const setFavorite = (client: OpenCodeClient, family: Family, favorite: boolean): Promise<void> =>
+  patchMetadata(client, family.root.id, { [FAVORITE_KEY]: favorite || undefined })
 
 export function projectName(project: Project | undefined, fallback: string): string {
   if (project?.name) return project.name
