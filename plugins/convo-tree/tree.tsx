@@ -465,24 +465,22 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
   }
 
   const status = (node: TreeNode | undefined) => {
-    if (tokens().length > 0 && model().matches === 0) return `No messages match "${query()}" · esc: clear search`
+    if (tokens().length > 0 && model().matches === 0) return `No messages match "${query()}"`
     const row = node ? model().rows.get(node.key) : undefined
     const target = row?.target
     const move = target && destinationOf(target)
-    if (row?.compaction) {
-      const note = "Compacted here: the model only sees a summary of what came before"
-      return move ? `${note} · enter: go here` : note
-    }
+    if (row?.compaction) return "Compacted here: the model only sees a summary of what came before"
     if (!target || !move) return ""
-    const news = row.activity ? `${ACTIVITY_STATUS[row.activity]} · ` : ""
-    const rename = ` · ctrl+r: rename "${oneLine(sessionOf(target).title ?? "Untitled", 30)}"`
+    // The branch is named because Ctrl+R renames it.
+    const branch = `In "${oneLine(sessionOf(target).title ?? "Untitled", 40)}"`
+    const news = row.activity ? [ACTIVITY_STATUS[row.activity]] : []
     const destination = move.destination
     if (destination.kind === "session" && destination.sessionID === props.sessionID) {
-      return `${news}You are here · enter: back to the conversation${rename}`
+      return [...news, "You are here", branch].join(" · ")
     }
-    if (destination.kind === "position") return `enter: go here (a new branch starts when you type)${rename}`
-    if (target.kind === "session") return `Branch with no messages yet · enter: go there${rename}`
-    return `${news}enter: go here${rename}`
+    if (destination.kind === "position") return `Going here starts a new branch when you type · ${branch}`
+    if (target.kind === "session") return `Branch with no messages yet · ${branch}`
+    return [...news, branch].join(" · ")
   }
 
   return (

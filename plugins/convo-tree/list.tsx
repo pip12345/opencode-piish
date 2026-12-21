@@ -42,8 +42,11 @@ type Row = {
   readonly parent: string | undefined
 }
 
-/** Lines used by the title, the blank line under it, the status and hint lines. */
-const CHROME_LINES = 6
+/** Lines used by the top padding, the title, the status line and the blank lines around the rows. */
+const CHROME_LINES = 5
+
+/** Columns between two key hints. */
+const HINT_GAP = 3
 
 /** Widest a detail gets, in columns, so its lines stay easy to read on a wide screen. */
 const DETAIL_WIDTH = 90
@@ -103,7 +106,7 @@ export function withFolded(folded: ReadonlySet<string>, node: TreeNode, fold: bo
 
 export function TreeList(props: {
   readonly title: readonly Segment[]
-  /** Key and what it does, shown in the bottom line. */
+  /** Every key and what it does, shown at the bottom, over more lines when the terminal is narrow. */
   readonly hints: readonly (readonly [key: string, action: string])[]
   readonly roots: readonly TreeNode[]
   /** Pi-style layout: an only child continues its parent's line. See flatten. */
@@ -135,7 +138,7 @@ export function TreeList(props: {
    * rows never move when the selection does.
    */
   readonly detail?: { readonly text: (selected: TreeNode) => string | undefined; readonly maxLength: number }
-  /** Explains the selected row and what the keys do with it. */
+  /** Anything worth knowing about the selected row. Keys belong in `hints`. */
   readonly status?: (selected: TreeNode | undefined) => string
   /** Extra commands; each receives the selected node. */
   readonly commands?: (selected: TreeNode | undefined) => KeymapCommand[]
@@ -156,7 +159,22 @@ export function TreeList(props: {
   // Breaking lines between words leaves some of each line unused.
   const detailLines = () => (props.detail ? Math.ceil(props.detail.maxLength / (detailWidth() * 0.85)) : 0)
   // One more line keeps the detail apart from the rows.
-  const viewport = () => Math.max(1, height() - CHROME_LINES - (props.detail ? detailLines() + 1 : 0))
+  const hintLines = createMemo(() => {
+    const lines: (typeof props.hints)[number][][] = [[]]
+    let used = 0
+    for (const hint of props.hints) {
+      const size = textWidth(`${hint[0]} ${hint[1]}`)
+      if (used > 0 && used + HINT_GAP + size > width() - 4) {
+        lines.push([])
+        used = 0
+      }
+      lines.at(-1)!.push(hint)
+      used += (used > 0 ? HINT_GAP : 0) + size
+    }
+    return lines
+  })
+  const viewport = () =>
+    Math.max(1, height() - CHROME_LINES - hintLines().length - (props.detail ? detailLines() + 1 : 0))
 
   // In linear mode an open split is visible from its connectors, so only a
   // folded one gets a marker.
@@ -384,18 +402,22 @@ export function TreeList(props: {
         </Show>
       </box>
       <box height={1} />
-      <text wrapMode="none">
-        <span style={{ fg: theme.text.base }}>{props.status?.(selected()?.node) ?? ""}</span>
+      <text wrapMode="none" flexShrink={0}>
+        <span style={{ fg: theme.text.muted }}>{props.status?.(selected()?.node) ?? ""}</span>
       </text>
-      <text wrapMode="none">
-        <Segments
-          segments={props.hints.flatMap(([key, action], i): Segment[] => [
-            ...(i > 0 ? [{ text: "  ·  ", tone: "line" as const }] : []),
-            { text: key, tone: "accent" },
-            { text: ` ${action}`, tone: "muted" },
-          ])}
-        />
-      </text>
+      <For each={hintLines()}>
+        {(line) => (
+          <text wrapMode="none" flexShrink={0}>
+            <Segments
+              segments={line.flatMap(([key, action], i): Segment[] => [
+                ...(i > 0 ? [{ text: " ".repeat(HINT_GAP) }] : []),
+                { text: key, tone: "accent" },
+                { text: ` ${action}`, tone: "muted" },
+              ])}
+            />
+          </text>
+        )}
+      </For>
     </box>
   )
 }

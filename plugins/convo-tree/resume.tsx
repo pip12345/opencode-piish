@@ -558,8 +558,12 @@ export function ResumeView(props: { readonly back: Destination }) {
               : []),
           ]}
           hints={[
-            ...(flat() ? [] : [["←→", "fold (shift: all)"] as const]),
             ["enter", "open"],
+            ["ctrl+f", "favorite"],
+            ["ctrl+g", "group"],
+            ["ctrl+r", "rename"],
+            ["ctrl+d", "remove"],
+            ...(flat() ? [] : [["←→", "fold (shift: all)"] as const]),
             ["type", "search"],
             ["tab", "ask"],
             ["ctrl+l", flat() ? "groups" : "latest first"],
@@ -583,28 +587,22 @@ export function ResumeView(props: { readonly back: Destination }) {
             maxLength: MAX_SUMMARY,
           }}
           status={(selected) => {
-            if (asked() && !asked()!.found) return "Looking through your conversations… · esc: stop"
+            if (asked() && !asked()!.found) return "Looking through your conversations…"
             if (!selected) {
               if (!filter()) return ""
               return asked()
-                ? "Nothing seems to fit. Try other words · esc: clear search"
-                : `No conversations match "${filter()}" · tab: ask ${model()?.name ?? "a model"} · esc: clear search`
+                ? "Nothing seems to fit. Try other words."
+                : `No conversations match "${filter()}"`
             }
-            if (groupPath(selected.key))
-              return `Group · enter: fold or unfold · shift+→: open everything in it · ctrl+r: rename the group`
+            const path = tree().paths.get(selected.key)
+            if (path) return `Project in ${path}`
             const family = familiesByKey().get(selected.key)
-            if (selected.key === FAVORITES) return "Your favorites, from every project · enter: fold or unfold"
-            if (!family) {
-              const path = tree().paths.get(selected.key)
-              return `Project${path ? ` in ${path}` : ""} · enter: fold or unfold`
-            }
-            const news = familyActivity(family).map((a) => `${ACTIVITY_STATUS[a]} · `).join("")
-            const where =
-              sessionToOpen(family).id === family.root.id
-                ? "enter: open it"
-                : `enter: open ${sessionToOpen(family).id === family.latest.id ? "where you left off" : "the branch it's in"}, "${oneLine(sessionToOpen(family).title ?? "Untitled", 40)}"`
-            const star = isFavorite(family) ? "unfavorite" : "favorite"
-            return `${news}${where} · ctrl+f: ${star} · ctrl+g: group · ctrl+r: rename · ctrl+d: remove`
+            if (!family) return ""
+            const target = sessionToOpen(family)
+            return [
+              ...familyActivity(family).map((a) => ACTIVITY_STATUS[a]),
+              ...(target.id === family.root.id ? [] : [`Opens the branch "${oneLine(target.title ?? "Untitled", 60)}"`]),
+            ].join(" · ")
           }}
           commands={(selected) => [
             { bind: "tab", run: () => void ask() },
@@ -614,6 +612,7 @@ export function ResumeView(props: { readonly back: Destination }) {
               run: () => {
                 const family = selected ? familiesByKey().get(selected.key) : undefined
                 if (family) void toggleFavorite(family)
+                else context.ui.toast.show({ message: "Select a conversation to make it a favorite." })
               },
             },
             {
@@ -629,6 +628,7 @@ export function ResumeView(props: { readonly back: Destination }) {
               run: () => {
                 const family = selected ? familiesByKey().get(selected.key) : undefined
                 if (family) void chooseGroup(family)
+                else context.ui.toast.show({ message: "Select a conversation to put it in a group." })
               },
             },
             {
