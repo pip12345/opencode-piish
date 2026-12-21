@@ -67,19 +67,28 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 ▾ pip  45
 ├─ ▸ OpenCode  7
 ├─ ▸ Linux desktop  6
-├─ ▸ Containers  9
+├─ ▾ Gaming  8
+│  ├─ ▸ Minecraft  3
+│  └─ Which controller works on Linux
 ├─ New conversation that isn't sorted yet
 └─ ▸ Cars  2
 ```
 
-**Groups sort themselves.** When `/resume` opens, conversations that aren't in a group yet are sorted into groups in one short request with their titles and the existing group names. Sorting uses Claude Haiku 5.5 if you have it, or else the newest GPT Luna, or else the model selected in your prompt. The `/resume` header shows which model it is. It reuses existing groups and makes new ones when nothing fits. A conversation without a title waits until it has one. To fix a choice, put the conversation in another group with `Ctrl+G`. Picking "No group" there keeps it out of groups for good, so it isn't sorted again.
+**Groups sort themselves.** When `/resume` opens, conversations that aren't in a group yet are sorted into groups in one short request with their titles and the existing group names. Sorting uses Claude Haiku 5.5 if you have it, or else the newest GPT Luna, or else the model selected in your prompt. The `/resume` header shows which model it is. It reuses existing groups and makes new ones when nothing fits. A conversation without a title waits until it has one. To fix a choice, put the conversation in another group with `Ctrl+G`. Sorting never moves a conversation you placed yourself, and picking "No group" keeps it out of groups for good.
+
+**Groups can be nested.** The top level stays broad. When 3 or more conversations in a group are about the same game, project or program, sorting puts them in a subgroup. It only moves conversations deeper inside their own group, and it nests one level deep. By hand you can go deeper: name a group `Gaming/Minecraft` in `Ctrl+G`. Renaming a group takes its subgroups along, and since you edit the whole path, that also moves it somewhere else.
+
+**Ask for a conversation.** If you don't remember the title, type what you do remember, such as `where did we fix the car brakes`, and press `Tab`. The same model that sorts turns that into search words, those are looked up in everything that was said, and the model picks up to 5 conversations from the matching snippets. Enter opens the branch where it was found. It never reads whole conversations, so a search costs a few thousand tokens. Archived conversations are not searched.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` | Move |
-| `←` `→` | Fold or unfold a project or group |
+| `←` `→` | Fold or unfold a project or group. Folding also folds the groups inside it |
+| `Shift+→` | Open a project or group with everything inside it |
+| `Shift+←` | Fold everything back to how the list starts |
 | `Enter` | Open the conversation where you left off |
 | Typing | Search, as in pi: shows conversations whose title (or a branch's title) or group contains every typed word. `Backspace` edits the search |
+| `Tab` | Ask the model which conversation you mean by what you typed |
 | `Ctrl+G` | Put the conversation in a group: an existing one, a new one, or none |
 | `Ctrl+R` | Rename the conversation, or on a group, rename the group |
 | `Ctrl+D` | Remove the conversation with all its branches: archive it (can be restored) or delete it permanently. You confirm first |
@@ -87,7 +96,7 @@ Every conversation, grouped by project, and within a project by topic groups. Yo
 
 A conversation shows `working…` when a reply is running in it, and `✓ done` or `✗ failed` when one of its branches finished while you were elsewhere and you haven't looked since (see [Moving around and branching](#moving-around-and-branching)).
 
-To find a conversation by what was said in it rather than its title, ask the agent, with the [find-session](#find-session) skill installed.
+To find a conversation from inside another one, ask the agent, with the [find-session](#find-session) skill installed.
 
 ### `/tree`
 

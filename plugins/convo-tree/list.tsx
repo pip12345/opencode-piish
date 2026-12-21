@@ -86,6 +86,18 @@ function flatten(roots: readonly TreeNode[], isCollapsed: (key: string) => boole
   return rows
 }
 
+/** The folded keys after folding or unfolding a node, and with `deep` everything inside it too. */
+export function withFolded(folded: ReadonlySet<string>, node: TreeNode, fold: boolean, deep: boolean): Set<string> {
+  const next = new Set(folded)
+  const visit = (n: TreeNode) => {
+    if (fold) next.add(n.key)
+    else next.delete(n.key)
+    if (deep) for (const child of n.children ?? []) if (child.children) visit(child)
+  }
+  visit(node)
+  return next
+}
+
 export function TreeList(props: {
   readonly title: readonly Segment[]
   /** Key and what it does, shown in the bottom line. */
@@ -95,6 +107,13 @@ export function TreeList(props: {
   readonly linear?: boolean
   readonly collapsed: ReadonlySet<string>
   readonly onCollapsedChange: (next: Set<string>) => void
+  /**
+   * For lists of folders inside folders. Folding a row also folds everything
+   * inside it, so it opens tidy the next time. Shift+Right opens a row with
+   * everything inside it, and Shift+Left calls this to fold the whole list
+   * back to how it starts.
+   */
+  readonly onFoldAll?: () => void
   readonly initialKey?: string
   /**
    * Pi-style type-to-search: printable keys go to `onType` and Backspace to
@@ -156,12 +175,8 @@ export function TreeList(props: {
     if (list.length === 0) return
     setSelectedKey(list[Math.max(0, Math.min(list.length - 1, i))].node.key)
   }
-  const setCollapsed = (key: string, collapsed: boolean) => {
-    const next = new Set(props.collapsed)
-    if (collapsed) next.add(key)
-    else next.delete(key)
-    props.onCollapsedChange(next)
-  }
+  const setCollapsed = (node: TreeNode, collapsed: boolean, deep = props.onFoldAll !== undefined && collapsed) =>
+    props.onCollapsedChange(withFolded(props.collapsed, node, collapsed, deep))
   const foldable = (row: Row | undefined) => (row ? isFoldable(row.node, props.linear ?? false) : false)
 
   // The right-hand details follow the widest unfolded row instead of
@@ -177,18 +192,32 @@ export function TreeList(props: {
   const collapseOrParent = () => {
     const row = selected()
     if (!row) return
-    if (foldable(row) && !props.collapsed.has(row.node.key)) setCollapsed(row.node.key, true)
+    if (foldable(row) && !props.collapsed.has(row.node.key)) setCollapsed(row.node, true)
     else if (row.parent) setSelectedKey(row.parent)
   }
   const expandOrChild = () => {
     const row = selected()
     if (!row || !foldable(row)) return
-    if (props.collapsed.has(row.node.key)) setCollapsed(row.node.key, false)
+    if (props.collapsed.has(row.node.key)) setCollapsed(row.node, false)
     else selectIndex(index() + 1)
+  }
+  const expandAll = () => {
+    const row = selected()
+    if (row && foldable(row)) setCollapsed(row.node, false, true)
+  }
+  const foldAll = () => {
+    // The selected row may get folded away. The selection then moves to the
+    // innermost folder around it that is still shown.
+    const byKey = new Map(rows().map((row) => [row.node.key, row]))
+    const around: string[] = []
+    for (let row = selected(); row; row = byKey.get(row.parent ?? "")!) around.push(row.node.key)
+    props.onFoldAll?.()
+    const shown = new Set(rows().map((row) => row.node.key))
+    setSelectedKey(around.find((key) => shown.has(key)))
   }
   const toggle = () => {
     const row = selected()
-    if (row && foldable(row)) setCollapsed(row.node.key, !props.collapsed.has(row.node.key))
+    if (row && foldable(row)) setCollapsed(row.node, !props.collapsed.has(row.node.key))
   }
 
   // Letter shortcuts only exist without type-to-search, where letters are free.
@@ -207,6 +236,12 @@ export function TreeList(props: {
       { bind: "end", run: () => selectIndex(rows().length - 1) },
       { bind: letters("left", "h"), run: collapseOrParent },
       { bind: letters("right", "l"), run: expandOrChild },
+      ...(props.onFoldAll
+        ? [
+            { bind: "shift+right", run: expandAll },
+            { bind: "shift+left", run: foldAll },
+          ]
+        : []),
       ...(props.search ? [] : [{ bind: "space", run: toggle }]),
       {
         bind: "return",
@@ -351,13 +386,13 @@ export function timeAgo(ms: number, now = Date.now()): string {
   return new Date(ms).toISOString().slice(0, 10)
 }
 
-/** One line of display text from a message or title. */
 /** Terminal columns a string takes. OpenCode runs on Bun, which measures wide characters. */
 function textWidth(text: string): number {
   const bun = (globalThis as { Bun?: { stringWidth(text: string): number } }).Bun
   return bun ? bun.stringWidth(text) : [...text].length
 }
 
+/** One line of display text from a message or title. */
 export function oneLine(text: string, max = 200): string {
   const flat = text.replace(/\s+/g, " ").trim()
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat

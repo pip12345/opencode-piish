@@ -6,16 +6,19 @@
  * conversations whose title (or a fork's title) or group contains every
  * typed word. A conversation shows when one of its sessions is working or
  * finished while you were elsewhere (see activity.ts), and how many messages
- * you sent in it. Ctrl+D archives or deletes a whole conversation.
+ * you sent in it. Ctrl+D archives or deletes a whole conversation. Tab hands
+ * the typed text to a small model as a question, which looks through what was
+ * said (see ask.ts) and replaces the list with the few that fit.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
 import type { Project } from "@opencode/client"
 import { createMemo, createSignal, Match, Switch } from "solid-js"
-import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
+import { oneLine, timeAgo, TreeList, withFolded, type Segment, type TreeNode } from "./list"
 import {
   buildFamilies,
   countMessages,
+  inParallel,
   loadProjects,
   loadSessions,
   projectForDirectory,
@@ -24,13 +27,12 @@ import {
 } from "./sessions"
 import { errorMessage, renameSession } from "./actions"
 import { ACTIVITY_META, ACTIVITY_STATUS, createActivity, isWorking } from "./activity"
-import { autoSort, groupOf, setGroup, sortModel, unsorted, type SortModel } from "./groups"
+import { findConversations, type Found } from "./ask"
+import { autoSort, cleanPath, groupOf, isInside, setGroup, unsorted, withParents } from "./groups"
+import { smallModel, type SmallModel } from "./model"
 import { isPending } from "./pending"
 
 type Loaded = { readonly families: readonly Family[]; readonly projects: readonly Project[] }
-
-/** Sessions loaded at once while counting messages. */
-const COUNT_PARALLEL = 6
 
 /** One auto-sort at a time per TUI, however often /resume is opened meanwhile. */
 let sorting = false
@@ -43,8 +45,10 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [filter, setFilter] = createSignal("")
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
   const [sortingCount, setSortingCount] = createSignal(0)
-  // Shown in the header, so you can see which model files conversations.
-  const [sorter, setSorter] = createSignal<SortModel>()
+  // Shown in the header, so you can see which model sorts and searches.
+  const [model, setModel] = createSignal<SmallModel>()
+  // A question asked with Tab. It has no `found` while the model is looking.
+  const [asked, setAsked] = createSignal<{ readonly question: string; readonly found?: readonly Found[] }>()
   // Messages per conversation, by first session ID. Counting needs every
   // session's history, so it runs after the list is shown and fills in.
   const [counts, setCounts] = createSignal<ReadonlyMap<string, number>>(new Map())
@@ -52,10 +56,9 @@ export function ResumeView(props: { readonly back: Destination }) {
   const [backTo, setBackTo] = createSignal<Destination>(props.back)
   const activity = createActivity(context)
   const familyActivity = (family: Family) => activity.among(family.members.map((s) => s.id))
-  // Groups start folded. A group seen for the first time (on opening, or
-  // made by sorting while the view is open) is added to the folded set once,
-  // so unfolding it sticks.
-  const seenGroups = new Set<string>()
+  // A project or group seen for the first time (on opening, or made by
+  // sorting while the view is open) is folded once, so unfolding it sticks.
+  const seen = new Set<string>()
 
   // The current project is where the view was opened from: the session's
   // project, or else the project containing the TUI's directory.
@@ -69,6 +72,17 @@ export function ResumeView(props: { readonly back: Destination }) {
     return projectForDirectory(projects, directory)?.id
   }
 
+  /** What starts folded: every group, and every project but the current one. */
+  const startFolded = ({ families, projects }: Loaded): Set<string> => {
+    const current = currentProjectID(projects)
+    return new Set(
+      families.flatMap(({ root }) => [
+        ...(root.projectID === current ? [] : [`p:${root.projectID}`]),
+        ...withParents(groupOf(root) ?? "").map((group) => groupKey(root.projectID, group)),
+      ]),
+    )
+  }
+
   const load = async (first: boolean) => {
     try {
       const [sessions, projects] = await Promise.all([loadSessions(context.client), loadProjects(context.client)])
@@ -77,18 +91,9 @@ export function ResumeView(props: { readonly back: Destination }) {
       const families = buildFamilies(sessions.filter((s) => !isPending(s)))
       activity.track(families.flatMap((f) => f.members))
       const next = new Set(collapsed())
-      if (first) {
-        // Only the current project starts expanded.
-        const current = currentProjectID(projects)
-        const projectIDs = new Set(families.map((f) => f.root.projectID))
-        for (const id of projectIDs) if (id !== current) next.add(`p:${id}`)
-      }
-      for (const family of families) {
-        const group = groupOf(family.root)
-        if (!group) continue
-        const key = groupKey(family.root.projectID, group)
-        if (!seenGroups.has(key)) next.add(key)
-        seenGroups.add(key)
+      for (const key of startFolded({ families, projects })) {
+        if (!seen.has(key)) next.add(key)
+        seen.add(key)
       }
       setCollapsed(next)
       setState({ families, projects })
@@ -105,20 +110,18 @@ export function ResumeView(props: { readonly back: Destination }) {
    * at a time. Histories are cached (see loadMessages), so after the first
    * time only conversations that changed are loaded again.
    */
-  const countAll = async (families: readonly Family[]) => {
-    const queue = [...families].sort((a, b) => b.lastActive - a.lastActive)
-    const worker = async () => {
-      for (let family = queue.shift(); family; family = queue.shift()) {
+  const countAll = (families: readonly Family[]) =>
+    inParallel(
+      [...families].sort((a, b) => b.lastActive - a.lastActive),
+      async (family) => {
         try {
           const count = await countMessages(context.client, family.members)
           setCounts(new Map(counts()).set(family.root.id, count))
         } catch {
           // A conversation that can't be loaded just shows no count.
         }
-      }
-    }
-    await Promise.all(Array.from({ length: COUNT_PARALLEL }, worker))
-  }
+      },
+    )
 
   /** Files conversations that aren't in a group yet, then shows the result. */
   const sortNew = async (families: readonly Family[]) => {
@@ -127,17 +130,47 @@ export function ResumeView(props: { readonly back: Destination }) {
     if (sorting) return
     sorting = true
     try {
-      const model = await sortModel(context)
-      setSorter(model)
-      if (!model || count === 0) return
+      const sorter = await smallModel(context)
+      setModel(sorter)
+      if (!sorter || count === 0) return
       setSortingCount(count)
-      if ((await autoSort(context, model, roots)) > 0) await load(false)
+      if ((await autoSort(context, sorter, roots)) > 0) await load(false)
     } catch (error) {
       context.ui.toast.show({ title: "Sorting into groups failed", message: errorMessage(error), variant: "error" })
     } finally {
       sorting = false
       setSortingCount(0)
     }
+  }
+
+  /** Tab: asks the model which conversations the typed text could mean. */
+  const ask = async () => {
+    const question = filter().trim()
+    const families = loaded()?.families
+    if (!families || asked()) return
+    if (!question) {
+      context.ui.toast.show({ message: "Type what you remember about the conversation first, then press Tab." })
+      return
+    }
+    const mine = { question }
+    setAsked(mine)
+    try {
+      const finder = await smallModel(context)
+      setModel(finder)
+      if (!finder) throw new Error("No model is selected.")
+      const found = await findConversations(context, finder, families, question)
+      // Typing or Esc meanwhile means the answer isn't wanted anymore.
+      if (asked() === mine) setAsked({ question, found })
+    } catch (error) {
+      if (asked() !== mine) return
+      setAsked(undefined)
+      context.ui.toast.show({ title: "Searching failed", message: errorMessage(error), variant: "error" })
+    }
+  }
+  /** Changes the search text, which drops an answer to the old one. */
+  const search = (text: string) => {
+    setAsked(undefined)
+    setFilter(text)
   }
 
   const loaded = () => {
@@ -156,10 +189,10 @@ export function ResumeView(props: { readonly back: Destination }) {
   })
 
   const allGroups = createMemo(() =>
-    [...new Set((loaded()?.families ?? []).map((f) => groupOf(f.root)).filter((g): g is string => !!g))].sort(),
+    [...new Set((loaded()?.families ?? []).flatMap((f) => withParents(groupOf(f.root) ?? "")))].sort(),
   )
 
-  /** The rows, and the group rows by key with each group's name. */
+  /** The rows, and the group rows by key with each group's path. */
   const tree = createMemo(() => {
     const value = loaded()
     const groups = new Map<string, string>()
@@ -186,12 +219,15 @@ export function ResumeView(props: { readonly back: Destination }) {
     }
     const latest = (families: readonly Family[]) => Math.max(...families.map((f) => f.lastActive))
 
-    const conversationNode = (family: Family): TreeNode => {
+    const conversationNode = (family: Family, why?: string): TreeNode => {
       const forks = family.members.length - 1
       const count = counts().get(family.root.id)
       return {
         key: `c:${family.root.id}`,
-        label: [{ text: oneLine(family.root.title ?? "Untitled"), tone: "base" }],
+        label: [
+          { text: oneLine(family.root.title ?? "Untitled"), tone: "base" },
+          ...(why ? [{ text: `  ${why}`, tone: "muted" } as const] : []),
+        ],
         meta: [
           ...familyActivity(family).flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
           ...(forks ? [{ text: `⑂ ${forks}`, tone: "branch", bold: true } as const, { text: "  " }] : []),
@@ -204,33 +240,45 @@ export function ResumeView(props: { readonly back: Destination }) {
       }
     }
 
-    // Inside a project, groups and ungrouped conversations are listed
+    // The model's picks replace the tree, best first.
+    const found = asked()?.found
+    if (found) {
+      // Looked up again by ID, so a pick you removed disappears.
+      const roots = found.flatMap(({ family, why }) => {
+        const now = familiesByKey().get(`c:${family.root.id}`)
+        return now ? [conversationNode(now, why)] : []
+      })
+      return { roots, groups, paths }
+    }
+
+    // Inside a project or a group, groups and conversations are listed
     // together, most recently used first, so new conversations stay on top.
-    const projectChildren = (projectID: string, families: readonly Family[]): TreeNode[] => {
+    // `depth` is how many groups deep this level is.
+    const childNodes = (projectID: string, families: readonly Family[], depth: number): TreeNode[] => {
       const byGroup = new Map<string, Family[]>()
       const items: { readonly active: number; readonly node: TreeNode }[] = []
       for (const family of families) {
-        const group = groupOf(family.root)
+        const group = withParents(groupOf(family.root) ?? "")[depth]
         if (group) byGroup.set(group, [...(byGroup.get(group) ?? []), family])
         else items.push({ active: family.lastActive, node: conversationNode(family) })
       }
-      for (const [name, members] of byGroup) {
-        const key = groupKey(projectID, name)
-        groups.set(key, name)
+      for (const [path, members] of byGroup) {
+        const key = groupKey(projectID, path)
+        groups.set(key, path)
         const news = activity.among(members.flatMap((f) => f.members.map((s) => s.id)))
         items.push({
           active: latest(members),
           node: {
             key,
             label: [
-              { text: name, tone: "label", bold: true },
+              { text: path.slice(path.lastIndexOf("/") + 1), tone: "label", bold: true },
               { text: `  ${members.length}`, tone: "muted" },
             ],
             meta: [
               ...news.flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
               { text: timeAgo(latest(members)).padStart(7), tone: "muted" },
             ],
-            children: [...members].sort((a, b) => b.lastActive - a.lastActive).map(conversationNode),
+            children: childNodes(projectID, members, depth + 1),
           },
         })
       }
@@ -259,13 +307,13 @@ export function ResumeView(props: { readonly back: Destination }) {
             ...news.flatMap((a): Segment[] => [ACTIVITY_META[a], { text: "  " }]),
             { text: timeAgo(latest(families)).padStart(7), tone: "muted" },
           ],
-          children: projectChildren(projectID, families),
+          children: childNodes(projectID, families, 0),
         } satisfies TreeNode
       })
     return { roots, groups, paths }
   })
   const roots = () => tree().roots
-  const groupName = (key: string | undefined) => (key ? tree().groups.get(key) : undefined)
+  const groupPath = (key: string | undefined) => (key ? tree().groups.get(key) : undefined)
 
   const matchCount = createMemo(() => {
     const count = (nodes: readonly TreeNode[]): number =>
@@ -274,22 +322,29 @@ export function ResumeView(props: { readonly back: Destination }) {
   })
 
   // While filtering, every project and group with a match is shown expanded.
+  // Folding does nothing then, so clearing the search brings back what was
+  // folded before.
   const effectiveCollapsed = createMemo(() => (filter() ? new Set<string>() : collapsed()))
+  const changeCollapsed = (next: Set<string>) => {
+    if (!filter()) setCollapsed(next)
+  }
+
+  /** The session Enter opens: the one used last, or for a pick, the branch where the text was found. */
+  const sessionToOpen = (family: Family) =>
+    asked()?.found?.find((f) => f.family.root.id === family.root.id)?.session ?? family.latest
 
   const open = (node: TreeNode) => {
     const family = familiesByKey().get(node.key)
     if (family) {
-      context.ui.router.navigate({ type: "session", sessionID: family.latest.id })
+      context.ui.router.navigate({ type: "session", sessionID: sessionToOpen(family).id })
       return
     }
-    const next = new Set(collapsed())
-    if (next.has(node.key)) next.delete(node.key)
-    else next.add(node.key)
-    setCollapsed(next)
+    const fold = !collapsed().has(node.key)
+    changeCollapsed(withFolded(collapsed(), node, fold, fold))
   }
 
   const back = () => {
-    if (filter()) setFilter("")
+    if (filter()) search("")
     else context.ui.router.navigate(backTo())
   }
 
@@ -313,13 +368,15 @@ export function ResumeView(props: { readonly back: Destination }) {
     let group: string
     if (choice === NONE) group = ""
     else if (choice === NEW) {
-      const name = (await context.ui.dialog.prompt({ title: "New group", placeholder: "e.g. Linux desktop" }))?.trim()
+      const name = cleanPath(
+        (await context.ui.dialog.prompt({ title: "New group", placeholder: "e.g. Linux desktop, or Gaming/Minecraft" })) ?? "",
+      )
       if (!name) return
       group = name
     } else group = choice as string
     if (group === (current ?? "")) return
     try {
-      await setGroup(context, family.root.id, group)
+      await setGroup(context, family.root.id, group, { placed: true })
       await load(false)
     } catch (error) {
       context.ui.toast.show({ title: "Changing the group failed", message: errorMessage(error), variant: "error" })
@@ -364,13 +421,15 @@ export function ResumeView(props: { readonly back: Destination }) {
     await load(false)
   }
 
-  /** Ctrl+R on a group: renames it everywhere it's used. */
-  const renameGroup = async (name: string) => {
-    const next = (await context.ui.dialog.prompt({ title: "Rename group", value: name }))?.trim()
-    if (!next || next === name) return
-    const members = (loaded()?.families ?? []).filter((f) => groupOf(f.root) === name)
+  /** Ctrl+R on a group: renames it everywhere it's used. Its subgroups come along. */
+  const renameGroup = async (path: string) => {
+    const next = cleanPath((await context.ui.dialog.prompt({ title: "Rename group", value: path })) ?? "")
+    if (!next || next === path) return
+    const members = (loaded()?.families ?? []).filter((f) => isInside(groupOf(f.root) ?? "", path))
     try {
-      await Promise.all(members.map((f) => setGroup(context, f.root.id, next)))
+      await Promise.all(
+        members.map((f) => setGroup(context, f.root.id, next + groupOf(f.root)!.slice(path.length))),
+      )
       await load(false)
     } catch (error) {
       context.ui.toast.show({ title: "Renaming the group failed", message: errorMessage(error), variant: "error" })
@@ -397,17 +456,21 @@ export function ResumeView(props: { readonly back: Destination }) {
                   { text: "   search: ", tone: "muted" } as const,
                   { text: filter(), tone: "accent", bold: true } as const,
                   {
-                    text: `  ${matchCount()} conversation${matchCount() === 1 ? "" : "s"}`,
+                    text: !asked()
+                      ? `  ${matchCount()} conversation${matchCount() === 1 ? "" : "s"}`
+                      : asked()!.found
+                        ? `  picked by ${model()?.name}`
+                        : `  ${model()?.name ?? "the model"} is looking…`,
                     tone: "muted",
                   } as const,
                 ]
               : []),
-            ...(sorter()
+            ...(model() && !filter()
               ? [
                   {
                     text: sortingCount()
-                      ? `   sorting ${sortingCount()} conversation${sortingCount() === 1 ? "" : "s"} into groups with ${sorter()!.name}…`
-                      : `   groups sorted by ${sorter()!.name}`,
+                      ? `   sorting ${sortingCount()} conversation${sortingCount() === 1 ? "" : "s"} into groups with ${model()!.name}…`
+                      : `   groups sorted by ${model()!.name}`,
                     tone: "muted",
                   } as const,
                 ]
@@ -415,26 +478,35 @@ export function ResumeView(props: { readonly back: Destination }) {
           ]}
           hints={[
             ["↑↓", "move"],
-            ["←→", "fold"],
+            ["←→", "fold (shift: all)"],
             ["enter", "open"],
             ["type", "search"],
+            ["tab", "ask"],
             ["ctrl+g", "group"],
             ["ctrl+r", "rename"],
             ["ctrl+d", "remove"],
-            ["esc", filter() ? "clear search" : "back"],
+            ["esc", filter() ? "clear" : "back"],
           ]}
           roots={roots()}
           collapsed={effectiveCollapsed()}
-          onCollapsedChange={setCollapsed}
+          onCollapsedChange={changeCollapsed}
+          onFoldAll={() => changeCollapsed(startFolded(loaded()!))}
           onOpen={open}
           onBack={back}
           search={{
-            onType: (text) => setFilter(filter() + text),
-            onBackspace: () => setFilter(filter().slice(0, -1)),
+            onType: (text) => search(filter() + text),
+            onBackspace: () => search(filter().slice(0, -1)),
           }}
           status={(selected) => {
-            if (!selected) return filter() ? `No conversations match "${filter()}" · esc: clear search` : ""
-            if (groupName(selected.key)) return `Group · enter: fold or unfold · ctrl+r: rename the group`
+            if (asked() && !asked()!.found) return "Looking through what was said… · esc: stop"
+            if (!selected) {
+              if (!filter()) return ""
+              return asked()
+                ? "Nothing seems to fit. Try other words · esc: clear search"
+                : `No conversations match "${filter()}" · tab: ask ${model()?.name ?? "a model"} · esc: clear search`
+            }
+            if (groupPath(selected.key))
+              return `Group · enter: fold or unfold · shift+→: open everything in it · ctrl+r: rename the group`
             const family = familiesByKey().get(selected.key)
             if (!family) {
               const path = tree().paths.get(selected.key)
@@ -442,12 +514,13 @@ export function ResumeView(props: { readonly back: Destination }) {
             }
             const news = familyActivity(family).map((a) => `${ACTIVITY_STATUS[a]} · `).join("")
             const where =
-              family.latest.id === family.root.id
+              sessionToOpen(family).id === family.root.id
                 ? "enter: open it"
-                : `enter: open where you left off, "${oneLine(family.latest.title ?? "Untitled", 40)}"`
+                : `enter: open ${asked() ? "the branch it's in" : "where you left off"}, "${oneLine(sessionToOpen(family).title ?? "Untitled", 40)}"`
             return `${news}${where} · ctrl+g: group · ctrl+d: remove`
           }}
           commands={(selected) => [
+            { bind: "tab", run: () => void ask() },
             {
               bind: "ctrl+d",
               run: () => {
@@ -466,7 +539,7 @@ export function ResumeView(props: { readonly back: Destination }) {
             {
               bind: "ctrl+r",
               run: async () => {
-                const group = groupName(selected?.key)
+                const group = groupPath(selected?.key)
                 if (group) return void renameGroup(group)
                 const family = selected ? familiesByKey().get(selected.key) : undefined
                 if (family && (await renameSession(context, family.root))) void load(false)

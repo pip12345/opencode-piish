@@ -20,7 +20,7 @@ really switches branches in the session's tab, so use a test conversation.
 --drive runs your own steps instead and prints the screen at each `@screen`:
   .venv/bin/python scripts/tui-test.py SESSION_ID --drive "/tree" @enter @wait=3 @screen
 Steps are text to type, or @enter @esc @up @down @left @right @bs @tab,
-@ctrl+X, @wait=SECONDS and @screen.
+@shift+left, @shift+right, @ctrl+X, @wait=SECONDS and @screen.
 
 Exit code 0 means every check passed. A failed check prints the screen.
 """
@@ -51,6 +51,8 @@ KEYS = {
     "@left": b"\x1b[D",
     "@bs": b"\x7f",
     "@tab": b"\t",
+    "@shift+left": b"\x1b[1;2D",
+    "@shift+right": b"\x1b[1;2C",
 }
 
 

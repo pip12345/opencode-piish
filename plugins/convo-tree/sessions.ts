@@ -60,19 +60,31 @@ export type SlimMessage = {
   readonly id: string
   readonly type: string
   readonly created: number
-  /** User message text. */
+  /** What was said: a user message, an assistant's reply without its tool calls, or a compaction's summary. */
   readonly text?: string
   /** Compaction status, such as "completed". */
   readonly status?: string
 }
 
+function textOf(message: SessionMessageInfo): string | undefined {
+  const fields = message as { text?: unknown; content?: unknown; summary?: unknown }
+  if (message.type === "user" && typeof fields.text === "string") return fields.text
+  if (message.type === "compaction" && typeof fields.summary === "string") return fields.summary
+  if (message.type !== "assistant" || !Array.isArray(fields.content)) return undefined
+  const parts = (fields.content as { type?: unknown; text?: unknown }[]).flatMap((part) =>
+    part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+  )
+  return parts.length > 0 ? parts.join("\n") : undefined
+}
+
 function slim(message: SessionMessageInfo): SlimMessage {
-  const fields = message as { text?: unknown; status?: unknown }
+  const fields = message as { status?: unknown }
+  const text = textOf(message)
   return {
     id: message.id,
     type: message.type,
     created: message.time.created,
-    ...(message.type === "user" && typeof fields.text === "string" ? { text: fields.text } : {}),
+    ...(text !== undefined ? { text } : {}),
     ...(message.type === "compaction" && typeof fields.status === "string" ? { status: fields.status } : {}),
   }
 }
@@ -100,6 +112,18 @@ export async function loadMessages(client: OpenCodeClient, session: SessionInfo)
   const messages = (exported.messages as readonly SessionMessageInfo[]).map(slim)
   messageCache.set(session.id, { updated: session.time.updated, messages })
   return messages
+}
+
+/** Sessions or conversations loaded at once by inParallel. */
+const PARALLEL = 6
+
+/** Runs `work` for every item, in order, a few at a time. */
+export async function inParallel<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items]
+  const worker = async () => {
+    while (queue.length > 0) await work(queue.shift()!)
+  }
+  await Promise.all(Array.from({ length: PARALLEL }, worker))
 }
 
 export async function loadProjects(client: OpenCodeClient): Promise<Project[]> {
