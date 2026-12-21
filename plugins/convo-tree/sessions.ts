@@ -99,27 +99,47 @@ function slim(message: SessionMessageInfo): SlimMessage {
   }
 }
 
+/** Messages per page. The server rejects more than 200. */
+const MESSAGE_PAGE_SIZE = 200
+
+/**
+ * A session's full message history from the server, oldest first.
+ *
+ * Other sources fall short: the TUI's message cache holds only recent
+ * messages, and `session.context` drops what compaction replaced. There is no
+ * page limit, because a history cut short could make a branch with messages
+ * of its own look empty, and empty pending branches are deleted (see
+ * pending.ts).
+ */
+export async function fetchMessages(client: OpenCodeClient, sessionID: string): Promise<SlimMessage[]> {
+  const messages: SlimMessage[] = []
+  let cursor: string | undefined
+  do {
+    // A cursor carries the first page's order and can't be combined with one.
+    const page = await client.message.list({
+      sessionID,
+      limit: MESSAGE_PAGE_SIZE,
+      ...(cursor ? { cursor } : { order: "asc" }),
+    })
+    messages.push(...page.data.map(slim))
+    cursor = page.data.length > 0 ? (page.cursor.next ?? undefined) : undefined
+  } while (cursor)
+  return messages
+}
+
 /**
  * Slim message lists by session, reused while the session's `updated` time
- * is unchanged. Exports include every tool output, so refetching every
- * branch each time /tree opens gets slow for big conversations. Lives as long
- * as the plugin is loaded.
+ * is unchanged. Pages include every tool output, so refetching every branch
+ * each time /tree opens gets slow for big conversations. Lives as long as the
+ * plugin is loaded.
  */
 const messageCache = new Map<string, { readonly updated: number; readonly messages: readonly SlimMessage[] }>()
 
-/**
- * A session's full message history, oldest first.
- *
- * Other sources fall short: the TUI's message cache holds only recent
- * messages, `session.context` drops what compaction replaced, and the plugin
- * client has no paged message list. Export returns everything, so it is
- * heavier but complete. Only the slim fields are kept, and they are cached.
- */
+/** A session's full message history, oldest first, from the cache when it is current. */
 export async function loadMessages(client: OpenCodeClient, session: SessionInfo): Promise<readonly SlimMessage[]> {
   const cached = messageCache.get(session.id)
   if (cached && cached.updated === session.time.updated) return cached.messages
-  const exported = await client.experimental.session.export({ sessionID: session.id })
-  const messages = (exported.messages as readonly SessionMessageInfo[]).map(slim)
+  const messages = await fetchMessages(client, session.id)
   messageCache.set(session.id, { updated: session.time.updated, messages })
   return messages
 }

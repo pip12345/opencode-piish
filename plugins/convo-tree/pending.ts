@@ -21,6 +21,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { oneLine } from "./list"
+import { fetchMessages } from "./sessions"
 
 export const PENDING_KEY = "piish.convo-tree.pending"
 export const UNNAMED_KEY = "piish.convo-tree.unnamed"
@@ -59,15 +60,15 @@ export async function markPending(context: Context, fork: SessionInfo, title: st
  * running or still queued. A failed compaction doesn't count.
  */
 async function hasOwnContent(context: Context, session: SessionInfo): Promise<boolean> {
-  const [exported, inbox] = await Promise.all([
-    context.client.experimental.session.export({ sessionID: session.id }),
+  const [messages, inbox] = await Promise.all([
+    fetchMessages(context.client, session.id),
     context.client.session.inbox.list({ sessionID: session.id }),
   ])
   // Copied history keeps its original timestamps, so own messages are the
   // ones created after the fork itself (see sessions.ts).
-  const done = exported.messages.some(
+  const done = messages.some(
     (m) =>
-      m.time.created >= session.time.created &&
+      m.created >= session.time.created &&
       (m.type === "user" || (m.type === "compaction" && m.status !== "failed")),
   )
   return done || inbox.some((item) => item.type === "user" || item.type === "compaction")
