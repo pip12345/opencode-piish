@@ -1,10 +1,10 @@
 /**
- * TUI part of /handoff: `/handoff <instructions>` compacts the current
- * session with the summary focused on the instructions. The server part
- * (index.ts) applies them during compaction.
+ * TUI part of /handoff: `/handoff [instructions]` compacts the current
+ * session. The server part (index.ts) writes the summary, following the
+ * instructions.
  */
 import { Plugin } from "@opencode/plugin/tui"
-import { FOCUS_KEY } from "./shared"
+import { HANDOFF_KEY, type Mark } from "./shared"
 
 export default Plugin.define({
   id: "piish.handoff.tui",
@@ -12,36 +12,35 @@ export default Plugin.define({
     const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
     const handoff = async (sessionID: string, input: string | undefined) => {
-      let focus = input?.trim()
-      if (!focus) {
-        focus = (
-          await context.ui.dialog.prompt({
-            title: "Handoff",
-            description: "Compact this session, focusing the summary on what comes next.",
-            placeholder: "e.g. next: write tests for the auth flow",
-          })
-        )?.trim()
-      }
-      if (!focus) return
+      const instructions =
+        input?.trim() ||
+        (await context.ui.dialog.prompt({
+          title: "Handoff",
+          description: "Compact this session. The model continues from a detailed summary.",
+          placeholder: "Optional: what comes next, or what should the summary keep?",
+        }))
+      if (instructions === undefined) return
       try {
         // Metadata is replaced as a whole, so keep whatever else is in it.
         // It is read from the server, because the TUI's cached copy can be
         // out of date, and writing that back would undo newer changes.
         const { metadata = {} } = await context.client.session.get({ sessionID })
-        await context.client.session.update({ sessionID, metadata: { ...metadata, [FOCUS_KEY]: focus } })
+        await context.client.session.update({ sessionID, metadata: { ...metadata, [HANDOFF_KEY]: instructions.trim() } })
         const request = await context.client.session.compact({ sessionID })
         watchOutcome(sessionID, request.id)
-        context.ui.toast.show({ title: "Handoff", message: `Compacting with focus: ${focus}`, variant: "info" })
+        context.ui.toast.show({ title: "Handoff", message: "Writing the summary.", variant: "info" })
       } catch (error) {
-        await clearFocus(sessionID)
+        await clearMark(sessionID)
         context.ui.toast.show({ title: "Handoff failed", message: errorMessage(error), variant: "error" })
       }
     }
 
     /**
-     * The server part clears the instructions when it uses them. If the
-     * compaction fails before that (for example "Nothing to compact yet"),
-     * they would otherwise linger and shape the next automatic compaction.
+     * Reports how the compaction went, and clears what is left of the mark. The
+     * instructions are still there when the compaction fails early (for
+     * example "Nothing to compact yet"), or when OpenCode uses a summary it had
+     * already written in the background. They would then linger and change the
+     * next automatic compaction.
      */
     const watchOutcome = (sessionID: string, requestID: string) => {
       const mine = (event: { data: { sessionID: string; inputID?: string } }) =>
@@ -53,19 +52,35 @@ export default Plugin.define({
       const stopFailed = context.data.on("session.compaction.failed", (event) => {
         if (!mine(event)) return
         stop()
-        void clearFocus(sessionID)
+        void clearMark(sessionID)
         context.ui.toast.show({ title: "Handoff failed", message: event.data.error.message, variant: "error" })
       })
       const stopEnded = context.data.on("session.compaction.ended", (event) => {
-        if (event.data.sessionID === sessionID) stop()
+        if (event.data.sessionID !== sessionID || event.data.reason !== "manual") return
+        stop()
+        void clearMark(sessionID).then((mark) => {
+          if (mark === undefined) return
+          const reason =
+            typeof mark === "string"
+              ? "it had already prepared one. To prevent this, set compaction.background to false in opencode.jsonc."
+              : `ours failed: ${mark.error}`
+          context.ui.toast.show({
+            title: "Handoff",
+            message: `Compacted with OpenCode's own shorter summary, because ${reason}`,
+            variant: "warning",
+            duration: 15_000,
+          })
+        })
       })
     }
 
-    const clearFocus = async (sessionID: string) => {
+    /** Removes the mark, and returns what it was. */
+    const clearMark = async (sessionID: string): Promise<Mark | undefined> => {
       const session = await context.client.session.get({ sessionID }).catch(() => undefined)
-      const { [FOCUS_KEY]: focus, ...rest } = session?.metadata ?? {}
-      if (focus === undefined) return
+      const { [HANDOFF_KEY]: mark, ...rest } = session?.metadata ?? {}
+      if (mark === undefined) return undefined
       await context.client.session.update({ sessionID, metadata: rest }).catch(() => undefined)
+      return mark as Mark
     }
 
     context.keymap.layer(() => ({
@@ -73,7 +88,7 @@ export default Plugin.define({
       commands: [
         {
           id: "handoff.run",
-          title: "Handoff (focused compaction)",
+          title: "Handoff (compact with a detailed summary)",
           group: "Session",
           palette: true,
           slash: { name: "handoff", arguments: true },

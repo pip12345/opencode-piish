@@ -1,45 +1,44 @@
 /**
- * Server part of /handoff: focused compaction.
+ * Server part of /handoff: compaction with a summary of our own.
  *
- * When a session compacts and has /handoff instructions in its metadata, the
- * instructions are added to the summary request, then removed so later
- * compactions (manual or automatic) are unaffected.
+ * The TUI part marks the session and requests a compaction. For a marked
+ * session, the hook writes the summary (see ../compaction/summary.ts) and
+ * hands it to OpenCode, which then skips its own summary request. OpenCode
+ * still does the rest, such as keeping the recent part next to the summary.
  */
 import { Plugin } from "@opencode/plugin"
-import { FOCUS_KEY } from "./shared"
+import { summaryPrompt, writeSummary } from "../compaction/summary"
+import { HANDOFF_KEY, type Mark } from "./shared"
 
 export default Plugin.define({
   id: "piish.handoff",
   async setup(ctx) {
+    const setMark = async (sessionID: string, mark: Mark | undefined) => {
+      const { metadata } = await ctx.session.get({ sessionID })
+      const { [HANDOFF_KEY]: _, ...rest } = metadata ?? {}
+      await ctx.session.update({ sessionID, metadata: mark === undefined ? rest : { ...rest, [HANDOFF_KEY]: mark } })
+    }
+
     await ctx.session.hook("compaction", async (event) => {
-      const session = await ctx.session.get({ sessionID: event.sessionID })
-      const { [FOCUS_KEY]: focus, ...rest } = session.metadata ?? {}
-      if (typeof focus !== "string" || !focus.trim()) return
+      const { sessionID } = event
+      const instructions = (await ctx.session.get({ sessionID })).metadata?.[HANDOFF_KEY]
+      if (typeof instructions !== "string") return
 
-      // OpenCode appends its own summary prompt after hooks run. Placed in
-      // the system prompt, the instructions were outweighed by that prompt,
-      // so they go in as the last message, right before it.
-      event.messages.push({
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: [
-              "<handoff-instructions>",
-              "I'm compacting this conversation with /handoff. When you write the summary, follow these instructions:",
-              "- Shape the whole summary around them. Keep what is needed to act on them, and cut what is irrelevant to them.",
-              "- The Objective and Next Move sections must reflect them, even if that changes what the conversation was doing before.",
-              "",
-              focus.trim(),
-              "</handoff-instructions>",
-            ].join("\n"),
-          },
-        ],
-      })
-
-      // Used once. Clearing here, where the instructions are consumed, means
-      // an automatic compaction later on can't pick up stale instructions.
-      await ctx.session.update({ sessionID: event.sessionID, metadata: rest })
+      // The instructions are for one compaction. They go before the summary is
+      // written, so they can't reach a later one if this is interrupted.
+      await setMark(sessionID, undefined)
+      try {
+        // `generate` already counts the tokens, so the result leaves them out.
+        event.result = { summary: await writeSummary(ctx, sessionID, summaryPrompt(instructions)) }
+      } catch (error) {
+        // An error thrown from a hook ends up in the chat as a stack trace.
+        // Without a result, OpenCode writes the summary with its own prompt,
+        // retries included. The TUI part tells the user.
+        await setMark(sessionID, { error: error instanceof Error ? error.message : String(error) })
+        if (!instructions) return
+        const text = `Follow these instructions when you write the summary: ${instructions}`
+        event.messages.push({ role: "user", content: [{ type: "text", text }] })
+      }
     })
   },
 })

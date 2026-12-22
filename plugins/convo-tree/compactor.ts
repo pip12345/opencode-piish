@@ -5,6 +5,7 @@
  */
 import type { Plugin } from "@opencode/plugin"
 import type { SessionRequestMessage } from "@opencode/plugin/promise/session"
+import { summaryPrompt, writeSummary } from "../compaction/summary"
 import { compactionsPatch, savedCompactions, type RunningCompaction } from "./chat"
 import type { CompactInput } from "./rpc"
 import { isBusy, patchMetadata } from "./sessions"
@@ -13,24 +14,6 @@ type ServerContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
 
 /** Something that keeps a compaction from being made, worded for the user. */
 export class Refusal extends Error {}
-
-function summaryPrompt(instructions: string): string {
-  return [
-    "Summarize this conversation up to here. The summary replaces it: the assistant continues from the summary, plus the messages that came after this point, which you don't see.",
-    "",
-    "Use these sections, and leave out any that would be empty:",
-    "## Goal",
-    "## Requirements and preferences",
-    "## Decisions and findings",
-    "## State of the work",
-    "## Relevant files, commands and values",
-    "## Open questions",
-    "",
-    "Keep exact names, paths, commands, numbers and error messages that are still needed. If the conversation starts with an earlier summary, carry over what still matters from it.",
-    "Do not continue the conversation. Output only the summary.",
-    ...(instructions ? ["", `Follow these instructions from the user for what to keep: ${instructions}`] : []),
-  ].join("\n")
-}
 
 /** The point being compacted to, as the times of the message and of the end of its reply. */
 type Point = { readonly after: number; readonly until: number }
@@ -67,13 +50,12 @@ export function createCompactor(ctx: ServerContext, onChange: () => void) {
     const point = await findPoint(sessionID, after)
     const prompt = summaryPrompt(instructions)
     job.request = { prompt, point, trimmed: false }
-    const { text } = await ctx.session.generate({ sessionID, prompt }, { signal: stop.signal })
+    const summary = await writeSummary(ctx, sessionID, prompt, stop.signal)
     // Otherwise the summary would cover the messages that are kept as well.
     if (!job.request.trimmed) throw new Error("the summary request could not be limited to the part to compact")
-    if (!text.trim()) throw new Refusal("The summary came back empty. Nothing changed.")
     stop.signal.throwIfAborted()
     const created = Date.now()
-    const made = { id: `compaction_${created}`, created, ...point, summary: text.trim() }
+    const made = { id: `compaction_${created}`, created, ...point, summary }
     await patchMetadata(ctx, sessionID, (session) =>
       compactionsPatch([...savedCompactions(session).filter((c) => c.after !== after), made]),
     )
