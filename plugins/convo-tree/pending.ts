@@ -7,7 +7,7 @@
  * each rule only looks at its own mark:
  * - Pending: leaving the branch while it has nothing of its own deletes it,
  *   so browsing the tree doesn't leave empty forks behind. A message or a
- *   compaction (from /compact or /handoff) counts as its own, so moving to a
+ *   compaction (/compact, /handoff or in /tree) counts as its own, so moving to a
  *   point and compacting there keeps the branch. Leaving a branch that has
  *   something of its own removes this mark.
  * - Unnamed: the first message sent in it names the branch after that
@@ -20,6 +20,7 @@
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
+import { COMPACTIONS_KEY, savedCompactions } from "./chat"
 import { oneLine } from "./list"
 import { fetchMessages } from "./sessions"
 
@@ -45,12 +46,26 @@ const without = (session: SessionInfo, ...keys: string[]) =>
  */
 const markedHere = new Set<string>()
 
-/** Marks a fresh fork as pending and unnamed, and gives it the conversation's own title. */
-export async function markPending(context: Context, fork: SessionInfo, title: string | undefined): Promise<void> {
+/**
+ * Marks a fresh fork as pending and unnamed, and gives it the conversation's
+ * own title. `leaveOut` are the saved compactions it should not keep: a fork
+ * gets all of its source's (see SavedCompaction in chat.ts).
+ */
+export async function markPending(
+  context: Context,
+  fork: SessionInfo,
+  title: string | undefined,
+  leaveOut: readonly string[],
+): Promise<void> {
   markedHere.add(fork.id)
   await context.client.session.update({
     sessionID: fork.id,
-    metadata: { ...(fork.metadata ?? {}), [PENDING_KEY]: true, [UNNAMED_KEY]: true } as never,
+    metadata: {
+      ...(fork.metadata ?? {}),
+      [COMPACTIONS_KEY]: savedCompactions(fork).filter((c) => !leaveOut.includes(c.id)),
+      [PENDING_KEY]: true,
+      [UNNAMED_KEY]: true,
+    } as never,
     ...(title ? { title } : {}),
   })
 }
@@ -65,13 +80,14 @@ async function hasOwnContent(context: Context, session: SessionInfo): Promise<bo
     context.client.session.inbox.list({ sessionID: session.id }),
   ])
   // Copied history keeps its original timestamps, so own messages are the
-  // ones created after the fork itself (see sessions.ts).
+  // ones created after the fork itself (see chat.ts).
   const done = messages.some(
     (m) =>
       m.created >= session.time.created &&
       (m.type === "user" || (m.type === "compaction" && m.status !== "failed")),
   )
-  return done || inbox.some((item) => item.type === "user" || item.type === "compaction")
+  const compacted = savedCompactions(session).some((c) => c.created >= session.time.created)
+  return done || compacted || inbox.some((item) => item.type === "user" || item.type === "compaction")
 }
 
 /**

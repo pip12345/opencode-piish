@@ -6,7 +6,7 @@ Each plugin and skill is independent. Install the ones you want.
 
 | Plugin | Adds |
 | --- | --- |
-| [convo-tree](#convo-tree) | `/resume` and `/tree`: browse conversations by project and topic, see a conversation's branches as a tree, and branch off with a summary of where you were |
+| [convo-tree](#convo-tree) | `/resume` and `/tree`: browse conversations by project and topic, see a conversation's branches as a tree, branch off with a summary of where you were, and compact everything up to a point |
 | [handoff](#handoff) | `/handoff <instructions>`: compact the session with the summary focused on what comes next |
 | [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
 | [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
@@ -16,7 +16,7 @@ Each plugin and skill is independent. Install the ones you want.
 
 ## Requirements
 
-- OpenCode V2. Developed and tested against 2.5.1.
+- OpenCode V2. Developed against 2.5.1. Compacting in `/tree` is tested against 2.6.6.
 - For the quota part of ctx-bar: the [`@slkiser/opencode-quota`](https://www.npmjs.com/package/@slkiser/opencode-quota) plugin. Without it, ctx-bar shows only the context bar.
 
 ## Install
@@ -41,15 +41,15 @@ Then tell OpenCode about them. Paths are relative to the config folder. Plugins 
 
 ```jsonc
 {
-  "plugins": ["./convo-tree", "./esc-interrupt", "./ctx-bar"]
+  "plugins": ["./esc-interrupt", "./ctx-bar"]
 }
 ```
 
-handoff, web-to-file and audio-drop run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads handoff's TUI part automatically:
+convo-tree, handoff, web-to-file and audio-drop run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads the TUI parts of convo-tree and handoff automatically, so don't list those in `cli.json` as well:
 
 ```jsonc
 {
-  "plugins": ["./handoff", "./web-to-file", "./audio-drop"]
+  "plugins": ["./convo-tree", "./handoff", "./web-to-file", "./audio-drop"]
 }
 ```
 
@@ -57,7 +57,7 @@ Keep any entries you already have in those lists. OpenCode picks up config chang
 
 ## convo-tree
 
-In OpenCode, every fork of a conversation is a separate session, and `/sessions` lists them all side by side with titles like `My conversation (fork #1)`. convo-tree puts them back together using the fork links OpenCode already stores, so it keeps no data of its own.
+In OpenCode, every fork of a conversation is a separate session, and `/sessions` lists them all side by side with titles like `My conversation (fork #1)`. convo-tree puts them back together using the fork links OpenCode already stores.
 
 ### `/resume`
 
@@ -126,7 +126,7 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 - Your path, from the first message to where you are, is highlighted. Other branches are dimmed.
 - Each message is a `○` on the tree's lines. `⑂` marks where a branch starts, followed by its name unless the name is just its first message. A green `●` marks where you are. `▸` marks a folded split.
 - A fork made outside convo-tree that has no messages of its own yet shows as `no messages yet`. `Ctrl+D` deletes it after you confirm. Nothing is lost, since all it holds are copies of what the branch it came from still has.
-- `◇ compacted` marks where a session was compacted. From there on, the model only sees a summary of what came before.
+- `◇ compacted` marks where a session was compacted. From there on, the model only sees a summary of what came before. You can add one anywhere with `C` (see [Compacting up to a point](#compacting-up-to-a-point)).
 - `[label]` shows a label you put on a message.
 - On the right of a branch's last message, `working…` means a reply is still running there. `✓ done` or `✗ failed` means it finished while you were somewhere else and you haven't looked at it since. These come from the same data as the unread dot on OpenCode's tabs, so the marker clears once you've viewed that branch.
 
@@ -137,8 +137,9 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 | `Enter` | Go to that point of the conversation |
 | Typing | Search, as in pi: the tree filters to messages whose text or label contains every typed word. `Backspace` edits the search |
 | `L` (Shift+L) | Label the message, or edit or remove its label |
+| `C` (Shift+C) | Compact everything up to that message and its reply (see [Compacting up to a point](#compacting-up-to-a-point)) |
 | `Ctrl+R` | Rename the session |
-| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch |
+| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch. On a `◇` made with `C`, remove it |
 | `Esc` | Clear the search, or go back |
 
 ### Moving around and branching
@@ -147,7 +148,8 @@ Like in pi, `Enter` on any message takes you to that point: right after that mes
 
 - At the end of a branch (or a session), you just go there.
 - Anywhere else, you're placed at that point: the tree marks that message with `●`, and nothing new appears in it yet. Send a message and a real branch starts there, named after that message. Leave without sending anything and nothing is left behind.
-- To compact at an earlier point, go there and run `/compact`, or `/handoff <instructions>` to steer the summary. The compaction makes it a real branch, which `/tree` shows as `⑂ ◇ compacted` under that message. The first message you send there names it, even if you leave and come back first.
+- On a `◇`, you're placed right after the compaction, so the model gets the summary. On the message above a `◇` made with `C`, you're placed before it, with the full history.
+- To compact at an earlier point and leave what came after it behind, go there and run `/compact`, or `/handoff <instructions>` to steer the summary. The compaction makes it a real branch, which `/tree` shows as `⑂ ◇ compacted` under that message. The first message you send there names it, even if you leave and come back first.
 - Switching reuses the current tab instead of opening a new one. Only the tab of the session you leave is closed. The session itself is untouched.
 - You can leave a branch while it's still working. Its reply keeps running, and its tab stays open with the new branch right after it, so you can keep working elsewhere and switch back when it's done.
 
@@ -158,6 +160,30 @@ When the move leaves part of your current path behind, you're asked what to do w
 3. **Summarize with custom focus**: the same, plus your own instructions for what the summary should keep.
 
 The summary is written by the session's model, and its token cost counts toward the session you leave.
+
+### Compacting up to a point
+
+OpenCode's `/compact` replaces the whole conversation. It keeps the last part next to the summary, but only as shortened text: tool results are cut to their first 1,250 characters, and images are left out. `C` in `/tree` compacts the older part only, and leaves the rest as it is:
+
+```
+before:  ○ one                 after C on four:  ○ one
+         ○ two                                   ○ two
+         ○ three                                 ○ three
+         ○ four                                  ○ four
+         ○ five                                  ◇ compacted
+         ● six                                   ○ five
+                                                 ● six
+```
+
+The model then gets the summary, followed by five and six exactly as they were. You're asked for optional instructions on what the summary should keep. The session's model writes it.
+
+- **Nothing is deleted.** The conversation itself doesn't change, only what the model gets. `Ctrl+D` on the `◇` removes it, and the model gets the full messages again.
+- **Branches** made after a `◇` keep it. Branches made before it don't have it, so the tree splits there. On a message that several branches share, `C` compacts the branch you're in.
+- **The context size** updates with the next reply. OpenCode goes by the last size it knows, so when the context is nearly full, keep your first message after `C` short. If that message crosses the limit, OpenCode compacts by itself first.
+- **The latest compaction counts.** After `/compact`, `/handoff` or an automatic compaction, a `◇` from before it no longer matters.
+- **If it can't be applied**, for example because an OpenCode update changed something, your message still goes out with the full history, and you get a warning.
+
+It needs convo-tree's server part, which applies the summary right before each request to the model. While the plugin is off, the model gets the full history. After updating OpenCode, run `scripts/check-compaction.py` (see [Checking compaction](#checking-compaction)).
 
 ### Cutting
 
@@ -172,7 +198,7 @@ before:  A ─ B ─ C ─ D          after cutting at B:  A
 
 Labels are stored in the metadata of the session that owns the message, so they show up wherever that conversation is opened.
 
-Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries two marks in its session metadata. The "pending" mark means it's deleted if you leave it with nothing of its own, and convo-tree leaves it out of `/tree` and `/resume` while it's there. The "unnamed" mark means it still has the conversation's own title, and your first message there names it. OpenCode's own `/sessions` list does show a pending fork while you're there. Apart from labels, groups, favorites and summaries, these marks are the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation, unless you compacted it.
+Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries two marks in its session metadata. The "pending" mark means it's deleted if you leave it with nothing of its own, and convo-tree leaves it out of `/tree` and `/resume` while it's there. The "unnamed" mark means it still has the conversation's own title, and your first message there names it. OpenCode's own `/sessions` list does show a pending fork while you're there. Apart from labels, groups, favorites, summaries and compactions, these marks are the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation, unless you compacted it.
 
 ## handoff
 
@@ -253,17 +279,18 @@ npm run typecheck
 ```
 scripts/install.sh copy plugins and skills into the OpenCode config folder
 scripts/tui-test.py check the convo-tree views in a real TUI
+scripts/check-compaction.py  check compacting in /tree against the installed OpenCode
 skills/
   find-session/    search session contents (SKILL.md + scripts/search.py)
 plugins/
   audio-drop/      attach audio files named in a prompt
-  convo-tree/      /resume and /tree
+  convo-tree/      /resume and /tree (tui.tsx is the TUI part, index.ts the server part)
   ctx-bar/         footer bars
   esc-interrupt/   one-press Esc
   handoff/         /handoff (index.ts is the server part, tui.tsx the TUI part)
 ```
 
-Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and, for handoff, `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step. It provides `solid-js` only to `.tsx` files, so a file that imports it must be `.tsx`, even without JSX. Otherwise the plugin fails to load (the reason is in OpenCode's log).
+Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step. It provides `solid-js` only to `.tsx` files, so a file that imports it must be `.tsx`, even without JSX. Otherwise the plugin fails to load (the reason is in OpenCode's log).
 
 ### Testing in the TUI
 
@@ -276,6 +303,16 @@ scripts/install.sh convo-tree
 ```
 
 By default it only opens `/tree` and `/resume` and searches them, so any session is safe to use. `--switch TEXT` also switches to the `/tree` row matching `TEXT`, which really moves that session's tab, so use a test conversation for it. `--drive` runs your own key steps and prints the screen (see the script's help).
+
+### Checking compaction
+
+`scripts/check-compaction.py` checks that compacting in `/tree` still works with the installed OpenCode. Run it after updating OpenCode. It starts a separate OpenCode with its own home folder and a fake model, presses `C` in `/tree`, and compares what the model was sent. It doesn't touch your sessions or use a real model, and takes under a minute:
+
+```sh
+.venv/bin/python scripts/check-compaction.py
+```
+
+How sessions become one tree, and what the model gets, is all in `plugins/convo-tree/chat.ts`. It makes no calls to OpenCode.
 
 ## License
 

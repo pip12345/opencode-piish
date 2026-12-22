@@ -7,7 +7,7 @@
  * messages can carry labels. Like pi, typing filters the tree to
  * messages whose text or label contains every typed word. A branch that is
  * working, or finished while you were elsewhere, says so on its last message.
- * Ctrl+D cuts a branch from a message onward.
+ * Ctrl+D cuts a branch from a message onward, and C compacts up to one.
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { Destination } from "@opencode/plugin/tui/context"
@@ -15,21 +15,11 @@ import type { SessionInfo } from "@opencode/client"
 import { createMemo, createSignal, Match, Switch } from "solid-js"
 import { ACTIVITY_META, ACTIVITY_STATUS, createActivity, isWorking, type Activity } from "./activity"
 import { moveTo, renameSession, errorMessage, type Destination as MoveDestination, type MoveRequest } from "./actions"
+import { messagesIn, messageTree, pointAfter, type Member, type Step, type TreeItem } from "./chat"
+import { compactUpTo, removeCompaction } from "./compact"
 import { oneLine, timeAgo, TreeList, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, isUnnamed, settlePending } from "./pending"
-import {
-  linkFamily,
-  loadedMember,
-  loadMessages,
-  loadSessions,
-  messageTree,
-  pathTo,
-  rootOf,
-  type LoadedMember,
-  type MemberMessages,
-  type TreeItem,
-  type UserMessage,
-} from "./sessions"
+import { loadFamily, loadSessions, rootOf } from "./sessions"
 
 /**
  * Session metadata key for message labels: a map from message ID to label,
@@ -44,17 +34,16 @@ const labelsOf = (session: SessionInfo): Labels => {
   return value && typeof value === "object" ? (value as Labels) : {}
 }
 
-type Loaded = { readonly root: SessionInfo; readonly members: ReadonlyMap<string, MemberMessages> }
+type Loaded = { readonly root: SessionInfo; readonly members: ReadonlyMap<string, Member> }
 
 type Target =
   | { readonly kind: "session"; readonly session: SessionInfo }
-  | { readonly kind: "message"; readonly owner: SessionInfo; readonly message: UserMessage }
+  | { readonly kind: "step"; readonly owner: SessionInfo; readonly step: Step }
 
 type Row = {
   readonly target?: Target
   /** Lowercased message text and label, for search. */
   readonly searchText?: string
-  readonly compaction?: boolean
   /** Set on a branch's last message: whether that branch is working or has news. */
   readonly activity?: Activity
 }
@@ -75,18 +64,12 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       if (!current) throw new Error("This session is not a top-level conversation.")
       const root = rootOf(current, byID)
       const family = sessions.filter((s) => rootOf(s, byID).id === root.id)
-      const raw = new Map<string, LoadedMember>()
-      await Promise.all(
-        family.map(async (session) => {
-          raw.set(session.id, loadedMember(session, await loadMessages(context.client, session)))
-        }),
-      )
-      const members = linkFamily(raw)
+      const members = await loadFamily(context.client, family)
       // Pending branches left behind without a message (for example when the
       // TUI closed before they could be cleaned up) are removed here.
       for (const session of family) {
         if (session.id === props.sessionID || !isPending(session)) continue
-        if (members.get(session.id)?.users.length) continue
+        if (messagesIn(members.get(session.id)?.own ?? []).length > 0) continue
         members.delete(session.id)
         void settlePending(context, session.id)
       }
@@ -109,14 +92,14 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
 
   const currentPath = createMemo(() => {
     const value = loaded()
-    return value ? pathTo(props.sessionID, value.members) : []
+    return value?.members.get(props.sessionID)?.path ?? []
   })
 
   const model = createMemo(() => {
     const value = loaded()
     const rows = new Map<string, Row>()
     if (!value) return { roots: [] as TreeNode[], rows, matches: 0 }
-    const onPath = new Set(currentPath().map((u) => u.id))
+    const onPath = new Set(currentPath().map((step) => step.id))
     const here = hereKey()
 
     // The row for where you are gets a green dot as its node, so it's found
@@ -130,7 +113,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
      * pending.ts), and when it is named after its first message, which is
      * shown right there.
      */
-    const forkName = (owner: SessionInfo, firstMessage: UserMessage | undefined): Segment[] =>
+    const forkName = (owner: SessionInfo, firstMessage: Step | undefined): Segment[] =>
       isUnnamed(owner) || (firstMessage && owner.title === branchTitle(firstMessage.text))
         ? []
         : [
@@ -153,24 +136,16 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
         }
       }
 
-      if (item.kind === "compaction") {
-        const key = `c:${item.owner.id}:${item.compaction.id}`
-        // Going to a compaction means going to the point after the message
-        // before it, so it shares that message's target. A branch that is
-        // only a compaction (compacted right after moving to an earlier
-        // point) has no message, so its compaction row stands for the branch.
-        const owner = value.members.get(item.owner.id)
-        const target = item.after
-          ? ({ kind: "message", owner: item.owner, message: item.after } as const)
-          : owner?.users.length === 0
-            ? ({ kind: "session", session: item.owner } as const)
-            : undefined
-        rows.set(key, { target, compaction: true })
-        // On your path when the conversation you're in continues past it.
-        const nextUser = owner?.users.find((u) => u.created > item.compaction.created)
-        const path =
-          (!item.after || onPath.has(item.after.id)) &&
-          (item.owner.id === props.sessionID || (nextUser !== undefined && onPath.has(nextUser.id)))
+      const { owner, step } = item
+      const own = value.members.get(owner.id)?.own ?? []
+      const key = keyOf(step)
+      const target = { kind: "step", owner, step } as const
+      // Your path reads bright with an accent marker. Other branches are
+      // dimmed so the path stands out without a wall of accent color.
+      const path = onPath.has(step.id)
+
+      if (step.kind === "compaction") {
+        rows.set(key, { target })
         const diamond: Segment = { text: "◇ ", tone: path ? "accent" : "line" }
         // The ◇ is the node unless the row needs the node for ⑂ or ●.
         const node = key === here ? hereDot : item.forkStart ? forkNode : diamond
@@ -178,34 +153,25 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           key,
           node,
           label: [
-            ...(item.forkStart ? forkName(item.owner, owner?.users[0]) : []),
+            ...(item.forkStart ? forkName(owner, messagesIn(own)[0]) : []),
             ...(node === diamond ? [] : [diamond]),
             { text: "compacted", tone: "muted" },
           ],
-          meta: [{ text: timeAgo(item.compaction.created), tone: "muted" }],
+          meta: [{ text: timeAgo(step.created), tone: "muted" }],
           children: item.children.map(toNode),
         }
       }
 
-      const key = `m:${item.owner.id}:${item.message.id}`
-      const label = labelsOf(item.owner)[item.message.id]
-      const text = oneLine(item.message.text) || "(attachment only)"
-      const isTip = value.members.get(item.owner.id)?.users.at(-1)?.id === item.message.id
-      const branchActivity = isTip ? activity.of(item.owner.id) : undefined
-      rows.set(key, {
-        target: { kind: "message", owner: item.owner, message: item.message },
-        searchText: `${item.message.text}\n${label ?? ""}`.toLowerCase(),
-        activity: branchActivity,
-      })
-      // Your path reads bright with an accent marker. Other branches are
-      // dimmed so the path stands out without a wall of accent color.
-      const path = onPath.has(item.message.id)
-      const isHere = key === here
+      const label = labelsOf(owner)[step.id]
+      const text = oneLine(step.text) || "(attachment only)"
+      const isTip = messagesIn(own).at(-1)?.id === step.id
+      const branchActivity = isTip ? activity.of(owner.id) : undefined
+      rows.set(key, { target, searchText: `${step.text}\n${label ?? ""}`.toLowerCase(), activity: branchActivity })
       return {
         key,
-        node: isHere ? hereDot : item.forkStart ? forkNode : { text: "○ ", tone: path ? "accent" : "line" },
+        node: key === here ? hereDot : item.forkStart ? forkNode : { text: "○ ", tone: path ? "accent" : "line" },
         label: [
-          ...(item.forkStart ? forkName(item.owner, item.message) : []),
+          ...(item.forkStart ? forkName(owner, step) : []),
           ...(label ? [{ text: `[${label}] `, tone: "label", bold: true } as const] : []),
           { text, tone: path ? "base" : "muted" },
         ],
@@ -216,11 +182,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     // A pending branch with nothing of its own is a position, not a branch
     // yet, so it gets no row. If you're in one, the dot marks the message you
     // moved to instead (see hereKey).
-    const shown = new Map(
-      [...value.members].filter(
-        ([, m]) => !(isPending(m.session) && m.users.length === 0 && m.compactions.length === 0),
-      ),
-    )
+    const shown = new Map([...value.members].filter(([, m]) => !(isPending(m.session) && m.own.length === 0)))
     const roots = messageTree(shown).map(toNode)
     if (tokens().length === 0) return { roots, rows, matches: 0 }
 
@@ -241,67 +203,60 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     return { roots: prune(roots), rows, matches }
   })
 
+  const keyOf = (step: Step) => `${step.kind}:${step.sessionID}:${step.id}`
+
   /**
-   * The row for where you are: the current session's last message. In a
-   * pending branch without messages, that's the message you moved to (the
-   * last one on its path). Any other fork without messages has its own row.
+   * The row for where you are: the current session's last message, or its
+   * compaction if it has no messages of its own. In a pending branch with
+   * nothing of its own, that's the point you moved to (the last step of its
+   * path). Any other such fork has its own row.
    */
   const hereKey = () => {
-    const value = loaded()
-    const current = value?.members.get(props.sessionID)
-    const own = current?.users ?? []
-    const last = own.at(-1)
-    if (last) return `m:${props.sessionID}:${last.id}`
-    const compaction = current?.compactions.at(-1)
-    if (compaction) return `c:${props.sessionID}:${compaction.id}`
-    if (current && isPending(current.session)) {
-      const point = currentPath().at(-1)
-      if (point) return `m:${point.sessionID}:${point.id}`
-    }
-    return `s:${props.sessionID}`
+    const current = loaded()?.members.get(props.sessionID)
+    const step =
+      messagesIn(current?.own ?? []).at(-1) ??
+      current?.own.at(-1) ??
+      (current && isPending(current.session) ? current.path.at(-1) : undefined)
+    return step ? keyOf(step) : `s:${props.sessionID}`
   }
 
   const sessionOf = (target: Target) => (target.kind === "session" ? target.session : target.owner)
 
   /**
-   * Where Enter on a row leads, and the path of messages kept there.
+   * Where Enter on a row leads, and the path kept there.
    *
-   * A message means the point right after it and its reply. If it is the
-   * last message of its session, that point is the end of that session. If a
-   * branch with no messages yet already starts there, it is reused. Otherwise
-   * a new branch is made there (see moveTo). A session row is a branch with
-   * no messages yet, and leads to that session.
+   * A message means the point right after it and its reply, a compaction the
+   * point right after that. At the end of a session, that point is the session
+   * itself. If a branch with nothing of its own already starts there, it is
+   * reused. Otherwise a new branch is made there (see moveTo). A session row is
+   * a branch with nothing of its own yet, and leads to that session.
    */
-  const destinationOf = (target: Target): { destination: MoveDestination; kept: UserMessage[] } | undefined => {
+  const destinationOf = (
+    target: Target,
+  ): { destination: MoveDestination; kept: readonly Step[] } | undefined => {
     const value = loaded()
     if (!value) return undefined
-    const toSession = (sessionID: string) => ({
-      destination: { kind: "session" as const, sessionID },
-      kept: pathTo(sessionID, value.members),
+    const toSession = (member: Member) => ({
+      destination: { kind: "session" as const, sessionID: member.session.id },
+      kept: member.path,
     })
-    if (target.kind === "session") return toSession(target.session.id)
-    const owner = value.members.get(target.owner.id)
+    const owner = value.members.get(sessionOf(target).id)
     if (!owner) return undefined
-    const next = owner.users[owner.users.findIndex((u) => u.id === target.message.id) + 1]
-    if (!next) return toSession(owner.session.id)
+    const point = target.kind === "step" ? pointAfter(owner, target.step.id) : undefined
+    if (!point) return toSession(owner)
+    const { next, kept, leaveOut } = point
     const empty = [...value.members.values()].find(
-      (m) =>
-        m.session.fork?.sessionID === owner.session.id &&
-        m.users.length === 0 &&
-        m.anchor === target.message.id,
+      (m) => m.session.fork?.sessionID === owner.session.id && m.own.length === 0 && m.anchor === kept.at(-1)?.id,
     )
-    if (empty) return toSession(empty.session.id)
-    return {
-      destination: { kind: "position", owner: owner.session, before: next.id },
-      kept: pathTo(owner.session.id, value.members, next.id),
-    }
+    if (empty) return toSession(empty)
+    return { destination: { kind: "position", owner: owner.session, before: next.id, leaveOut }, kept }
   }
 
   const open = async (node: TreeNode) => {
     const target = model().rows.get(node.key)?.target
     const move = target && destinationOf(target)
     if (!move) return
-    const { destination, kept } = move
+    const { destination } = move
     if (destination.kind === "session" && destination.sessionID === props.sessionID) {
       context.ui.router.navigate({ type: "session", sessionID: props.sessionID })
       return
@@ -312,7 +267,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     // is still working: it keeps going, so a summary would only cover a
     // half-finished reply.
     const leavingWorking = await isWorking(context, props.sessionID)
-    const current = currentPath()
+    const current = messagesIn(currentPath())
+    const kept = messagesIn(move.kept)
     let shared = 0
     while (shared < current.length && shared < kept.length && current[shared].id === kept[shared].id) shared++
     const start = current[shared]
@@ -352,13 +308,17 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
    * Removes a message and everything after it from the session that owns
    * it, with OpenCode's revert. Other branches keep their own copies of what
    * was cut, and the tree then shows those copies as theirs (see
-   * MemberMessages). Optionally also rolls back the files the model edited
+   * Member in chat.ts). Optionally also rolls back the files the model edited
    * from that message on.
    */
-  const cut = async (row: Row | undefined) => {
-    const target = row?.target
+  const cut = async (target: Target | undefined) => {
     if (target?.kind === "session") return deleteEmpty(target.session)
-    if (target?.kind !== "message" || row?.compaction) {
+    if (target?.step.saved) return uncompact(target.owner, target.step)
+    if (target?.step.kind === "compaction" && target.owner.fork) {
+      const own = loaded()?.members.get(target.owner.id)?.own ?? []
+      if (messagesIn(own).length === 0) return deleteEmpty(target.owner)
+    }
+    if (target?.step.kind !== "message") {
       context.ui.toast.show({ message: "Select one of your messages to cut from." })
       return
     }
@@ -367,11 +327,11 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       context.ui.toast.show({ message: "That branch is still working. Stop it first.", variant: "error" })
       return
     }
-    const users = loaded()?.members.get(owner.id)?.users ?? []
-    const count = users.length - users.findIndex((u) => u.id === target.message.id)
+    const own = messagesIn(loaded()?.members.get(owner.id)?.own ?? [])
+    const count = own.length - own.findIndex((step) => step.id === target.step.id)
     const messages = `${count} message${count === 1 ? "" : "s"}`
     const choice = await context.ui.dialog.select<"cut" | "files">({
-      title: `Cut from "${oneLine(target.message.text, 40)}" onward?`,
+      title: `Cut from "${oneLine(target.step.text, 40)}" onward?`,
       options: [
         {
           title: `Cut ${messages}`,
@@ -389,7 +349,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     try {
       await context.client.session.revert.stage({
         sessionID: owner.id,
-        messageID: target.message.id,
+        messageID: target.step.id,
         files: choice === "files",
       })
       await context.client.session.revert.commit({ sessionID: owner.id })
@@ -417,7 +377,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     }
     const ok = await context.ui.dialog.confirm({
       title: `Delete "${oneLine(session.title ?? "Untitled", 40)}"?`,
-      message: loaded()?.members.get(session.id)?.compactions.length
+      message: loaded()?.members.get(session.id)?.own.length
         ? "This branch has no messages of its own, only its compaction summary, which is deleted with it."
         : "This branch has no messages of its own. Everything in it is still in the branch it came from.",
       label: { confirm: "Delete" },
@@ -433,15 +393,57 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     await load()
   }
 
+  // ---- Compacting ----
+
+  let compacting = false
+
+  /**
+   * Compacts up to the selected message. On your path, that happens in the
+   * branch you're in, also when the message is shared with another branch.
+   */
+  const compact = async (target: Target | undefined) => {
+    if (target?.kind !== "step" || target.step.kind !== "message") {
+      context.ui.toast.show({ message: "Select the last message that should go into the summary." })
+      return
+    }
+    if (compacting) return
+    compacting = true
+    const { owner, step } = target
+    const sessionID = currentPath().some((s) => s.id === step.id) ? props.sessionID : owner.id
+    const made = await compactUpTo(context, sessionID, step)
+    compacting = false
+    if (made) await load()
+  }
+
+  const uncompact = async (owner: SessionInfo, step: Step) => {
+    if (await isWorking(context, owner.id)) {
+      context.ui.toast.show({ message: "That branch is still working. Stop it first.", variant: "error" })
+      return
+    }
+    const ok = await context.ui.dialog.confirm({
+      title: "Remove this compaction?",
+      message: "The model gets the full messages again instead of the summary, so the context grows back.",
+      label: { confirm: "Remove" },
+    })
+    if (!ok) return
+    try {
+      await removeCompaction(context, owner.id, step.id)
+    } catch (error) {
+      context.ui.toast.show({ title: "Removing failed", message: errorMessage(error), variant: "error" })
+      return
+    }
+    await load()
+  }
+
   // ---- Labels ----
 
   /** Sets or clears the label of a message, stored on the session that owns it. */
   const editLabel = async (target: Target | undefined) => {
-    if (target?.kind !== "message") {
+    if (target?.kind !== "step" || target.step.kind !== "message") {
       context.ui.toast.show({ message: "Labels go on messages. Select one of your messages." })
       return
     }
-    const current = labelsOf(target.owner)[target.message.id] ?? ""
+    const current = labelsOf(target.owner)[target.step.id] ?? ""
     const value = await context.ui.dialog.prompt({
       title: "Label",
       description: "Leave empty to remove the label.",
@@ -452,8 +454,8 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     try {
       // Metadata is replaced as a whole, so read it fresh and keep the rest.
       const session = await context.client.session.get({ sessionID: target.owner.id })
-      const { [target.message.id]: _old, ...others } = labelsOf(session)
-      const labels = value.trim() ? { ...others, [target.message.id]: value.trim() } : others
+      const { [target.step.id]: _old, ...others } = labelsOf(session)
+      const labels = value.trim() ? { ...others, [target.step.id]: value.trim() } : others
       await context.client.session.update({
         sessionID: session.id,
         metadata: { ...(session.metadata ?? {}), [LABELS_KEY]: labels } as never,
@@ -469,7 +471,11 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     const row = node ? model().rows.get(node.key) : undefined
     const target = row?.target
     const move = target && destinationOf(target)
-    if (row?.compaction) return "Compacted here: the model only sees a summary of what came before"
+    if (target?.kind === "step" && target.step.kind === "compaction") {
+      return target.step.saved
+        ? "Compacted in /tree: the model gets a summary of what came before · Ctrl+D removes it"
+        : "Compacted here: the model only sees a summary of what came before"
+    }
     if (!target || !move) return ""
     // The branch is named because Ctrl+R renames it.
     const branch = `In "${oneLine(sessionOf(target).title ?? "Untitled", 40)}"`
@@ -515,6 +521,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
             ["type", "search"],
             ["L", "label"],
             ["ctrl+r", "rename"],
+            ["C", "compact up to here"],
             ["ctrl+d", "cut / delete"],
             ["esc", query() ? "clear search" : "back"],
           ]}
@@ -528,15 +535,16 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
           onBack={() => (query() ? setQuery("") : context.ui.router.navigate(props.back))}
           status={status}
           search={{
-            // Shift+L is the label key, as in pi, so it isn't typed.
+            // Shift+L and Shift+C are commands, as in pi, so they aren't typed.
             onType: (text) => {
-              if (text !== "L") setQuery(query() + text)
+              if (text !== "L" && text !== "C") setQuery(query() + text)
             },
             onBackspace: () => setQuery(query().slice(0, -1)),
           }}
           commands={(selected) => [
             { bind: "shift+l", run: () => void editLabel(selected ? model().rows.get(selected.key)?.target : undefined) },
-            { bind: "ctrl+d", run: () => void cut(selected ? model().rows.get(selected.key) : undefined) },
+            { bind: "shift+c", run: () => void compact(selected ? model().rows.get(selected.key)?.target : undefined) },
+            { bind: "ctrl+d", run: () => void cut(selected ? model().rows.get(selected.key)?.target : undefined) },
             {
               bind: "ctrl+r",
               run: async () => {

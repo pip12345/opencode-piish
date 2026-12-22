@@ -11,7 +11,8 @@
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import { askJSON, type SmallModel } from "./model"
-import { inParallel, loadMessages, patchMetadata, type Family, type SlimMessage } from "./sessions"
+import type { StoredMessage } from "./chat"
+import { inParallel, loadMessages, patchMetadata, type Family } from "./sessions"
 
 const SUMMARY_KEY = "piish.convo-tree.summary"
 
@@ -42,7 +43,7 @@ function stored(family: Family): Summary | undefined {
 
 export const summaryOf = (family: Family): string | undefined => stored(family)?.text
 
-type Todo = { readonly family: Family; readonly said: readonly SlimMessage[] }
+type Todo = { readonly family: Family; readonly said: readonly StoredMessage[] }
 
 /** Conversations whose summary is missing or behind, the most recently used first. */
 export async function unsummarized(context: Context, families: readonly Family[]): Promise<Todo[]> {
@@ -63,7 +64,7 @@ function clip(text: string, max: number): string {
 }
 
 function excerpt({ family, said }: Todo): string[] {
-  const line = (m: SlimMessage, max: number) =>
+  const line = (m: StoredMessage, max: number) =>
     `   ${m.type === "user" ? "user" : m.type === "assistant" ? "assistant" : "recap"}: ${clip(m.text!, max)}`
   const end = said.slice(1).slice(-END_MESSAGES)
   const middle = said.slice(1, said.length - end.length).filter((m) => m.type === "user")

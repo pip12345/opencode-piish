@@ -57,11 +57,13 @@ KEYS = {
 
 
 class Tui:
-    def __init__(self, session_id: str):
+    def __init__(self, session_id: str, env: dict[str, str] | None = None, cwd: str | None = None):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.environ["TERM"] = "xterm-256color"
-            os.execvp("opencode", ["opencode", "-s", session_id])
+            if cwd:
+                os.chdir(cwd)
+            env = {**(os.environ if env is None else env), "TERM": "xterm-256color"}
+            os.execvpe("opencode", ["opencode", "-s", session_id], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         self.screen = pyte.Screen(COLS, ROWS)
         self.stream = pyte.ByteStream(self.screen)

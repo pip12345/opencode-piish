@@ -5,14 +5,14 @@
  *   the conversation they came from.
  * - /tree shows the current conversation's forks. Enter moves to any point,
  *   branching there once you type, optionally carrying a summary of the
- *   branch you leave.
+ *   branch you leave. C compacts everything up to a point.
  *
- * Fork relationships come from OpenCode's own session data. The only thing
- * this plugin stores is a mark on branches still waiting for their first
- * message (see pending.ts).
+ * Fork relationships come from OpenCode's own session data (see chat.ts). The
+ * server part (index.ts) applies compactions made in /tree.
  */
 import { Plugin } from "@opencode/plugin/tui"
 import type { Destination, Route } from "@opencode/plugin/tui/context"
+import { watchSkipped } from "./compact"
 import { watchPending } from "./pending"
 import { ResumeView } from "./resume"
 import { TreeView } from "./tree"
@@ -83,9 +83,11 @@ export default Plugin.define({
     }))
 
     const stopPending = watchPending(context)
+    const stopSkipped = watchSkipped(context)
 
     return () => {
       stopPending()
+      stopSkipped()
       stopResume()
       stopTree()
     }

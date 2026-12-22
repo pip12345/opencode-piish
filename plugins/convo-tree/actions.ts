@@ -4,8 +4,8 @@
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
+import type { Step } from "./chat"
 import { markPending } from "./pending"
-import type { UserMessage } from "./sessions"
 
 /**
  * Switches from one branch of a conversation to another.
@@ -81,8 +81,13 @@ function summaryPrompt(start: string, focus: string | undefined): string {
 /** Where a move goes: an existing session, or a new branch at a position. */
 export type Destination =
   | { readonly kind: "session"; readonly sessionID: string }
-  /** A new branch of `owner` that keeps everything before message `before`. */
-  | { readonly kind: "position"; readonly owner: SessionInfo; readonly before: string }
+  /** A new branch of `owner` that keeps everything before message `before`, except the saved compactions in `leaveOut`. */
+  | {
+      readonly kind: "position"
+      readonly owner: SessionInfo
+      readonly before: string
+      readonly leaveOut: readonly string[]
+    }
 
 export type MoveRequest = {
   /** The session the user is in. The destination replaces its tab, unless `keepFrom`. */
@@ -93,7 +98,7 @@ export type MoveRequest = {
   /** Summarize this session from `start` onward and bring it along. */
   readonly summary?: {
     readonly sessionID: string
-    readonly start: UserMessage
+    readonly start: Step
     readonly focus?: string
   }
 }
@@ -135,7 +140,7 @@ export async function moveTo(context: Context, request: MoveRequest): Promise<vo
       const fork = await context.client.session.fork({ sessionID: destination.owner.id, before: destination.before })
       sessionID = fork.id
       created = true
-      await markPending(context, fork, destination.owner.title)
+      await markPending(context, fork, destination.owner.title, destination.leaveOut)
     } catch (error) {
       context.ui.toast.show({ title: "Branch failed", message: errorMessage(error), variant: "error" })
       return

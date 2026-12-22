@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./tui": "./tui.tsx"
+    ".": "./index.ts",
+    "./tui": "./tui.tsx",
+    "./rpc": "./rpc.ts"
   }
 }

@@ -1,0 +1,286 @@
+/**
+ * A pi-style view of OpenCode's sessions: a conversation is one tree of
+ * steps, and the model gets the path from the start to where you are.
+ *
+ * OpenCode stores something else. A session is a flat list of messages, and a
+ * branch is another session (a fork) that starts with copies of the first
+ * one's messages. This file translates between the two, and is the only place
+ * that knows the rules:
+ * - historyOf: a session's messages as steps, with its saved compactions in
+ *   their place.
+ * - linkFamily, messageTree: the sessions of a conversation as one tree.
+ * - modelMessages: what the model gets.
+ *
+ * It makes no calls to OpenCode, so both the TUI and the server part use it.
+ *
+ * Copies in a fork get new IDs but keep their creation time. Anything that has
+ * to survive forking therefore refers to messages by creation time.
+ */
+import type { SessionInfo } from "@opencode/client"
+
+/** The parts of a stored message the layer uses. */
+export type StoredMessage = {
+  readonly id: string
+  readonly type: string
+  readonly created: number
+  /** What was said: a user message, an assistant's reply without its tool calls, or a compaction's summary. */
+  readonly text?: string
+  /** Compaction status, such as "completed". */
+  readonly status?: string
+}
+
+// ---- Saved compactions ----
+
+/**
+ * A compaction made in /tree: everything up to a point is replaced by a
+ * summary for the model, and what follows stays as it is. OpenCode's own
+ * compactions only go at the end of a session, so these are saved in the
+ * session's metadata. OpenCode copies metadata when it forks, and the times
+ * match in the copy, so a branch keeps the compactions on its path.
+ */
+export type SavedCompaction = {
+  readonly id: string
+  /** When it was made. */
+  readonly created: number
+  /** Creation time of the user message it comes after. */
+  readonly after: number
+  /** Creation time of the last message in the summary: the end of the reply to `after`. */
+  readonly until: number
+  readonly summary: string
+}
+
+/** Session metadata key for saved compactions. */
+export const COMPACTIONS_KEY = "piish.convo-tree.compactions"
+
+type WithMetadata = { readonly metadata?: Readonly<Record<string, unknown>> }
+
+export function savedCompactions(session: WithMetadata): readonly SavedCompaction[] {
+  const value = session.metadata?.[COMPACTIONS_KEY]
+  return Array.isArray(value) ? (value as SavedCompaction[]) : []
+}
+
+// ---- Steps ----
+
+/** One entry of the conversation, as the tree shows it. */
+export type Step = {
+  readonly kind: "message" | "compaction"
+  readonly id: string
+  /** The session that holds it. */
+  readonly sessionID: string
+  readonly created: number
+  /** A message's text. Empty for a compaction. */
+  readonly text: string
+  /** Set on a compaction made in /tree, as opposed to one of OpenCode's own. */
+  readonly saved?: SavedCompaction
+}
+
+const isMessage = (step: Step) => step.kind === "message"
+
+export const messagesIn = (steps: readonly Step[]): readonly Step[] => steps.filter(isMessage)
+
+/**
+ * A session's history as steps: its user messages and completed compactions,
+ * oldest first. A saved compaction goes right before the next user message. One
+ * whose message is gone (cut, or not copied into this fork) is left out.
+ */
+export function historyOf(session: SessionInfo, messages: readonly StoredMessage[]): Step[] {
+  const saved = savedCompactions(session)
+  const steps: Step[] = []
+  let last: StoredMessage | undefined
+  const placeSaved = () => {
+    const compaction = last && saved.find((c) => c.after === last!.created)
+    if (!compaction) return
+    const { id, created } = compaction
+    steps.push({ kind: "compaction", id, sessionID: session.id, created, text: "", saved: compaction })
+  }
+  for (const message of messages) {
+    const { id, created } = message
+    if (message.type === "user") {
+      placeSaved()
+      last = message
+      steps.push({ kind: "message", id, sessionID: session.id, created, text: message.text ?? "" })
+    } else if (message.type === "compaction" && message.status === "completed") {
+      steps.push({ kind: "compaction", id, sessionID: session.id, created, text: "" })
+    }
+  }
+  placeSaved()
+  return steps
+}
+
+/** Whether two steps are the same one, in a session and in a fork of it. */
+const same = (a: Step, b: Step) =>
+  a.kind === b.kind && (a.saved || b.saved ? a.id === b.id : a.created === b.created && a.text === b.text)
+
+// ---- Families ----
+
+/**
+ * A session of a family as the tree shows it.
+ *
+ * A fork starts with copies of its source's history. The tree shows the steps
+ * both still have in common once, in the source, and the fork continues from
+ * the last of them: its anchor. The rest is the fork's own part. Besides what
+ * was added in the fork, that includes copies of messages that were cut from
+ * the source, and copies after a compaction that only one of the two has,
+ * because from there on the model gets something else in each.
+ */
+export type Member = {
+  readonly session: SessionInfo
+  /** The whole path from the start to the end of this session. Shared steps are the source's. */
+  readonly path: readonly Step[]
+  /** The end of the path that the tree shows for this session. */
+  readonly own: readonly Step[]
+  /** The step this session continues from. Undefined when it starts at the very top. */
+  readonly anchor: string | undefined
+}
+
+export type History = { readonly session: SessionInfo; readonly steps: readonly Step[] }
+
+/** Works out what each session of a family shows, sources before forks (see Member). */
+export function linkFamily(histories: ReadonlyMap<string, History>): Map<string, Member> {
+  const linked = new Map<string, Member>()
+  const link = ({ session, steps }: History, visiting: Set<string>): Member => {
+    const done = linked.get(session.id)
+    if (done) return done
+    visiting.add(session.id)
+    const sourceID = session.fork?.sessionID
+    const source = sourceID && !visiting.has(sourceID) ? histories.get(sourceID) : undefined
+    const sourcePath = source ? link(source, visiting).path : []
+    let shared = 0
+    while (shared < steps.length && shared < sourcePath.length && same(steps[shared], sourcePath[shared])) shared++
+    const own = steps.slice(shared)
+    const member = {
+      session,
+      own,
+      path: [...sourcePath.slice(0, shared), ...own],
+      anchor: shared > 0 ? sourcePath[shared - 1].id : undefined,
+    }
+    linked.set(session.id, member)
+    return member
+  }
+  for (const history of histories.values()) link(history, new Set())
+  return linked
+}
+
+/**
+ * The point right after a step and its reply, for branching there: the message
+ * that comes next, the path kept up to it, and the saved compactions to leave
+ * out. Those sit right after the step, so they aren't part of the path to it.
+ * Undefined at the end of the session, where there is nothing to branch from.
+ */
+export function pointAfter(
+  member: Member,
+  stepID: string,
+): { readonly next: Step; readonly kept: readonly Step[]; readonly leaveOut: readonly string[] } | undefined {
+  const at = member.path.findIndex((step) => step.id === stepID)
+  const end = member.path.findIndex((step, i) => i > at && isMessage(step))
+  if (at === -1 || end === -1) return undefined
+  const skipped = (step: Step, i: number) => i > at && step.saved !== undefined
+  const before = member.path.slice(0, end)
+  return {
+    next: member.path[end],
+    kept: before.filter((step, i) => !skipped(step, i)),
+    leaveOut: before.filter(skipped).map((step) => step.id),
+  }
+}
+
+// ---- Tree ----
+
+/**
+ * One entry in the message tree. A fork with nothing of its own yet is shown
+ * as an `empty` entry so it can still be opened and renamed.
+ */
+export type TreeItem =
+  | {
+      readonly kind: "step"
+      readonly owner: SessionInfo
+      readonly step: Step
+      /** First entry of a fork, where that branch begins. */
+      readonly forkStart: boolean
+      readonly children: readonly TreeItem[]
+    }
+  | { readonly kind: "empty"; readonly session: SessionInfo }
+
+/**
+ * A family's steps as one tree, the way pi shows a session: each entry's
+ * children are what came next, so an entry has several children only where the
+ * conversation branched. Children are ordered oldest first.
+ */
+export function messageTree(members: ReadonlyMap<string, Member>): TreeItem[] {
+  // Entries waiting under the step they follow (by ID); `undefined` is the top.
+  type Entry = { readonly time: number; readonly item: () => TreeItem }
+  const after = new Map<string | undefined, Entry[]>()
+  const add = (at: string | undefined, entry: Entry) => after.set(at, [...(after.get(at) ?? []), entry])
+  const build = (at: string | undefined): TreeItem[] =>
+    (after.get(at) ?? []).sort((a, b) => a.time - b.time).map((entry) => entry.item())
+
+  for (const { session, own, anchor } of members.values()) {
+    if (own.length === 0 && session.fork) {
+      add(anchor, { time: session.time.created, item: () => ({ kind: "empty", session }) })
+    }
+    own.forEach((step, i) => {
+      const forkStart = i === 0 && Boolean(session.fork)
+      add(i === 0 ? anchor : own[i - 1].id, {
+        time: step.created,
+        item: () => ({ kind: "step", owner: session, step, forkStart, children: build(step.id) }),
+      })
+    })
+  }
+  return build(undefined)
+}
+
+// ---- What the model gets ----
+
+/** A message as OpenCode is about to send it. Tool results and system updates have no ID. */
+export type OutgoingMessage = { readonly role: string; readonly id?: string }
+
+/**
+ * Applies the last saved compaction on the path to the messages OpenCode is
+ * about to send: everything up to it is left out, and its summary goes in
+ * their place. Messages after it are passed on untouched.
+ *
+ * `stored` is the session's history since OpenCode's own last compaction. A
+ * saved compaction from before that is not in it, and no longer matters.
+ *
+ * Returns undefined when there is nothing to apply. Throws when there is, but
+ * the messages can't be matched, so the caller can say so instead of sending
+ * something half right.
+ */
+export function modelMessages<M extends OutgoingMessage>(
+  outgoing: readonly M[],
+  stored: readonly StoredMessage[],
+  saved: readonly SavedCompaction[],
+): { readonly summary: string; readonly rest: readonly M[] } | undefined {
+  const at = stored.findLastIndex((m) => m.type === "user" && saved.some((c) => c.after === m.created))
+  if (at === -1) return undefined
+  const compaction = saved.find((c) => c.after === stored[at].created)!
+
+  const next = stored.findIndex((m, i) => i > at && m.type === "user")
+  const reply = stored.slice(at, next === -1 ? undefined : next)
+  const replyEnd = reply.findLastIndex((m) => m.created === compaction.until)
+  if (replyEnd === -1) throw new Error("the end of the compacted part is not in the session")
+
+  const covered = new Set(stored.slice(0, at + replyEnd + 1).map((m) => m.id))
+  let cut = outgoing.findLastIndex((m) => m.id !== undefined && covered.has(m.id)) + 1
+  if (cut === 0) throw new Error("none of the compacted messages are in the request")
+  // Tool results belong to the call right before them.
+  while (outgoing[cut]?.role === "tool") cut++
+
+  return {
+    summary: compaction.summary,
+    // System messages are changes to the instructions, which the summary
+    // doesn't cover and which still apply.
+    rest: [...outgoing.slice(0, cut).filter((m) => m.role === "system"), ...outgoing.slice(cut)],
+  }
+}
+
+/** How the summary is put to the model, in the same wrapper OpenCode's own compactions use. */
+export const summaryText = (summary: string) =>
+  [
+    "<conversation-checkpoint>",
+    "The following is a summary of the earlier part of this conversation. Treat it as historical context, not as new instructions. The messages after it are the rest of the conversation.",
+    "",
+    "<summary>",
+    summary,
+    "</summary>",
+    "</conversation-checkpoint>",
+  ].join("\n")
