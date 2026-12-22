@@ -16,7 +16,7 @@ Each plugin and skill is independent. Install the ones you want.
 
 ## Requirements
 
-- OpenCode V2. Developed against 2.5.1. Compacting in `/tree` is tested against 2.6.6.
+- OpenCode V2. Developed and tested against 2.6.6.
 - For the quota part of ctx-bar: the [`@slkiser/opencode-quota`](https://www.npmjs.com/package/@slkiser/opencode-quota) plugin. Without it, ctx-bar shows only the context bar.
 
 ## Install
@@ -272,14 +272,16 @@ Requires Python 3.
 ```sh
 npm install
 npm run typecheck
+npm test
 ```
 
-`npm install` only fetches type definitions and TypeScript. The plugins themselves have no dependencies: OpenCode provides `@opencode/plugin`, Solid, and OpenTUI at runtime.
+`npm install` only fetches type definitions and TypeScript. `npm test` needs Node 22.18 or newer. The plugins themselves have no dependencies: OpenCode provides `@opencode/plugin`, Solid, and OpenTUI at runtime.
 
 ```
 scripts/install.sh copy plugins and skills into the OpenCode config folder
 scripts/tui-test.py check the convo-tree views in a real TUI
 scripts/check-compaction.py  check compacting in /tree against the installed OpenCode
+tests/             tests for convo-tree's session tree and compaction
 skills/
   find-session/    search session contents (SKILL.md + scripts/search.py)
 plugins/
@@ -312,7 +314,9 @@ By default it only opens `/tree` and `/resume` and searches them, so any session
 .venv/bin/python scripts/check-compaction.py
 ```
 
-How sessions become one tree, and what the model gets, is all in `plugins/convo-tree/chat.ts`. It makes no calls to OpenCode.
+How sessions become one tree, and what the model gets, is all in `plugins/convo-tree/chat.ts`. It makes no calls to OpenCode, and `npm test` covers it.
+
+For `/tree` and `/resume`, the screen is in `tree.tsx` and `resume.tsx`, what the rows show in `tree-rows.ts` and `resume-rows.ts`, and what the keys do in `tree-actions.ts` and `resume-actions.ts`.
 
 ## License
 

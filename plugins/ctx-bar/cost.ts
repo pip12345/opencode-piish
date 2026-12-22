@@ -97,7 +97,7 @@ function estimate(usage: Usage, prices: Prices): number | undefined {
 }
 
 /** `incomplete` means some messages have no known price and are missing from the total. */
-export type Cost = { total: number; estimated: boolean; incomplete: boolean }
+type Cost = { total: number; estimated: boolean; incomplete: boolean }
 
 /** The cost of all the usage together, or undefined when there is nothing to show. */
 export function sumCost(usages: Iterable<Usage>, prices: Prices): Cost | undefined {

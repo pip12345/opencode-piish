@@ -6,7 +6,9 @@
  * goes out instead, and the TUI part shows a warning.
  */
 import { Plugin } from "@opencode/plugin"
-import { modelMessages, savedCompactions, summaryText, type OutgoingMessage, type StoredMessage } from "./chat"
+import type { SessionRequest } from "@opencode/plugin/promise/session"
+import { modelMessages, savedCompactions, summaryText, type StoredMessage } from "./chat"
+import { errorMessage } from "./errors"
 import { ConvoTree } from "./rpc"
 
 export default Plugin.define({
@@ -17,25 +19,23 @@ export default Plugin.define({
     /** Sessions already warned about, so a long tool run warns once. */
     const warned = new Set<string>()
 
-    const apply = async (event: { readonly sessionID: string; messages: unknown[] }) => {
-      const sessionID = event.sessionID as Parameters<typeof ctx.session.get>[0]["sessionID"]
+    const apply = async ({ sessionID, messages }: SessionRequest) => {
       try {
         const saved = savedCompactions(await ctx.session.get({ sessionID }))
         if (saved.length === 0) return
         const stored = (await ctx.session.context({ sessionID })).map(
           (m): StoredMessage => ({ id: m.id, type: m.type, created: m.time.created }),
         )
-        const result = modelMessages(event.messages as OutgoingMessage[], stored, saved)
+        const result = modelMessages(messages, stored, saved)
         if (result) {
-          const summary = { role: "user", content: [{ type: "text", text: summaryText(result.summary) }] }
-          event.messages.splice(0, event.messages.length, summary, ...result.rest)
+          const summary = { role: "user", content: [{ type: "text", text: summaryText(result.summary) }] } as const
+          messages.splice(0, messages.length, summary, ...result.rest)
         }
         warned.delete(sessionID)
       } catch (error) {
         if (warned.has(sessionID)) return
         warned.add(sessionID)
-        const reason = error instanceof Error ? error.message : String(error)
-        await rpc.events.emit("compactionSkipped", { sessionID, reason }).catch(() => undefined)
+        await rpc.events.emit("compactionSkipped", { sessionID, reason: errorMessage(error) }).catch(() => undefined)
       }
     }
 

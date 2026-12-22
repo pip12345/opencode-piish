@@ -6,7 +6,7 @@
  */
 import { usePlugin } from "@opencode/plugin/tui"
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
-import type { KeyEvent } from "@opentui/core"
+import type { ColorInput, KeyEvent } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
 /**
@@ -18,7 +18,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
  * - `label`: labels you put on messages.
  * - `error`: something that failed.
  */
-export type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here" | "label" | "error"
+type Tone = "base" | "muted" | "line" | "accent" | "branch" | "here" | "label" | "error"
 
 /** A run of text in one color. Rows and titles are lists of these. */
 export type Segment = { readonly text: string; readonly tone?: Tone; readonly bold?: boolean }
@@ -334,14 +334,14 @@ export function TreeList(props: {
   }
 
   /** Segments in their own colors, or all in `override` (used on the selected row). */
-  const Segments = (p: { readonly segments: readonly Segment[]; readonly override?: () => unknown }) => (
+  const Segments = (p: { readonly segments: readonly Segment[]; readonly override?: () => ColorInput | undefined }) => (
     <For each={p.segments}>
       {(segment) => {
         const fg = () => p.override?.() ?? toneColor(segment.tone)
         return segment.bold ? (
-          <b style={{ fg: fg() as never }}>{segment.text}</b>
+          <b style={{ fg: fg() }}>{segment.text}</b>
         ) : (
-          <span style={{ fg: fg() as never }}>{segment.text}</span>
+          <span style={{ fg: fg() }}>{segment.text}</span>
         )
       }}
     </For>

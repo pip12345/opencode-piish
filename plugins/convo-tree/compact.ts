@@ -7,30 +7,15 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { isWorking } from "./activity"
-import { errorMessage } from "./actions"
-import { COMPACTIONS_KEY, savedCompactions, type SavedCompaction, type Step } from "./chat"
+import { compactionsPatch, savedCompactions, type SavedCompaction, type Step, type StoredMessage } from "./chat"
+import { errorMessage } from "./errors"
 import { oneLine } from "./list"
-import { markPending } from "./pending"
+import { markScratch } from "./pending"
 import { ConvoTree } from "./rpc"
 import { loadMessages, patchMetadata } from "./sessions"
 
-function summaryPrompt(instructions: string | undefined): string {
-  return [
-    "Summarize this conversation up to here. The summary replaces it: the assistant continues from the summary, plus the messages that came after this point, which you don't see.",
-    "",
-    "Use these sections, and leave out any that would be empty:",
-    "## Goal",
-    "## Requirements and preferences",
-    "## Decisions and findings",
-    "## State of the work",
-    "## Relevant files, commands and values",
-    "## Open questions",
-    "",
-    "Keep exact names, paths, commands, numbers and error messages that are still needed. If the conversation starts with an earlier summary, carry over what still matters from it.",
-    "Do not continue the conversation. Output only the summary.",
-    ...(instructions ? ["", `Follow these instructions from the user for what to keep: ${instructions}`] : []),
-  ].join("\n")
-}
+/** Something that keeps a compaction from being made, worded for the user. */
+class Refusal extends Error {}
 
 /** How long to wait for the server part, and how often to ask. */
 const READY_MS = 5_000
@@ -55,93 +40,129 @@ async function serverReady(context: Context, session: SessionInfo): Promise<bool
   }
 }
 
-/** Replaces the saved compactions of a session, reading them fresh first. */
-async function changeSaved(
-  context: Context,
-  sessionID: string,
-  change: (saved: readonly SavedCompaction[]) => readonly SavedCompaction[],
-): Promise<void> {
-  const saved = change(savedCompactions(await context.client.session.get({ sessionID })))
-  await patchMetadata(context.client, sessionID, { [COMPACTIONS_KEY]: saved.length > 0 ? saved : undefined })
+type Point = {
+  /** The last message that goes into the summary: the end of the reply. */
+  readonly last: StoredMessage
+  /** Your next message, the first one kept. Undefined at the end of the session. */
+  readonly next: StoredMessage | undefined
 }
 
-/** Removes a compaction made in /tree. The model gets the full history again. */
-export const removeCompaction = (context: Context, sessionID: string, id: string) =>
-  changeSaved(context, sessionID, (saved) => saved.filter((c) => c.id !== id))
+/**
+ * Finds where to compact in a session's messages. `message` is matched by
+ * time, because it may be the original of a copy in this session.
+ */
+function findPoint(messages: readonly StoredMessage[], message: Step): Point {
+  const at = messages.findIndex((m) => m.type === "user" && m.created === message.created)
+  if (at === -1) throw new Refusal("That message is no longer in this branch.")
+  const later = messages.slice(at + 1)
+  if (later.some((m) => m.type === "compaction" && m.status === "completed")) {
+    throw new Refusal("This branch was compacted after that message, so the model doesn't see it anymore.")
+  }
+  const reply = later.findIndex((m) => m.type === "user")
+  return { last: messages[reply === -1 ? messages.length - 1 : at + reply], next: later[reply] }
+}
+
+function summaryPrompt(instructions: string): string {
+  return [
+    "Summarize this conversation up to here. The summary replaces it: the assistant continues from the summary, plus the messages that came after this point, which you don't see.",
+    "",
+    "Use these sections, and leave out any that would be empty:",
+    "## Goal",
+    "## Requirements and preferences",
+    "## Decisions and findings",
+    "## State of the work",
+    "## Relevant files, commands and values",
+    "## Open questions",
+    "",
+    "Keep exact names, paths, commands, numbers and error messages that are still needed. If the conversation starts with an earlier summary, carry over what still matters from it.",
+    "Do not continue the conversation. Output only the summary.",
+    ...(instructions ? ["", `Follow these instructions from the user for what to keep: ${instructions}`] : []),
+  ].join("\n")
+}
+
+/**
+ * Has the session's model summarize everything before `next`. That happens in
+ * a scratch fork that ends there, so nothing from after it can get in. A
+ * compaction in `leaveOut` is ignored, and the messages behind it are read.
+ */
+async function writeSummary(
+  context: Context,
+  sessionID: string,
+  next: StoredMessage | undefined,
+  leaveOut: readonly string[],
+  instructions: string,
+): Promise<string> {
+  const { client } = context
+  const fork = await client.session.fork({ sessionID, ...(next ? { before: next.id } : {}) })
+  try {
+    await markScratch(context, fork, leaveOut)
+    const { text } = await client.session.generate({ sessionID: fork.id, prompt: summaryPrompt(instructions) })
+    if (!text.trim()) throw new Refusal("The summary came back empty. Nothing changed.")
+    return text.trim()
+  } finally {
+    await client.session.remove({ sessionID: fork.id }).catch(() => undefined)
+  }
+}
+
+/** Sessions being compacted. Kept here because the summary goes on when /tree is closed. */
+const compacting = new Set<string>()
 
 /**
  * Compacts `sessionID` up to `message` and its reply, after asking for
  * optional instructions. Replaces a compaction already made at that point.
- * Returns true when it was made.
  */
-export async function compactUpTo(context: Context, sessionID: string, message: Step): Promise<boolean> {
-  const refuse = (text: string) => {
-    context.ui.toast.show({ message: text, variant: "error" })
-    return false
+export async function compactUpTo(context: Context, sessionID: string, message: Step): Promise<void> {
+  const { toast, dialog } = context.ui
+  if (compacting.has(sessionID)) {
+    toast.show({ message: "This branch is already being compacted." })
+    return
   }
-  let fork: SessionInfo | undefined
+  compacting.add(sessionID)
   try {
     const session = await context.client.session.get({ sessionID })
     if (!(await serverReady(context, session))) {
-      return refuse('convo-tree\'s server part isn\'t loaded. List "./convo-tree" in opencode.jsonc instead of cli.json.')
+      throw new Refusal(`convo-tree's server part isn't loaded. List "./convo-tree" in opencode.jsonc instead of cli.json.`)
     }
-    if (await isWorking(context, sessionID)) return refuse("That branch is still working. Stop it first.")
-    const messages = await loadMessages(context.client, session)
-    // Matched by time, because the row may be the original of a copy in this session.
-    const at = messages.findIndex((m) => m.type === "user" && m.created === message.created)
-    if (at === -1) return refuse("That message is no longer in this branch.")
-    if (messages.some((m, i) => i > at && m.type === "compaction" && m.status === "completed")) {
-      return refuse("This branch was compacted after that message, so the model doesn't see it anymore.")
-    }
-    const next = messages.findIndex((m, i) => i > at && m.type === "user")
-    const until = messages[next === -1 ? messages.length - 1 : next - 1].created
+    if (await isWorking(context, sessionID)) throw new Refusal("That branch is still working. Stop it first.")
+    const { last, next } = findPoint(await loadMessages(context.client, session), message)
 
-    const instructions = await context.ui.dialog.prompt({
+    const instructions = await dialog.prompt({
       title: `Compact up to "${oneLine(message.text, 40)}"`,
       description: "The model gets a summary of everything up to and including its reply. Later messages stay as they are.",
       placeholder: "Optional: what should the summary keep?",
     })
-    if (instructions === undefined) return false
-    context.ui.toast.show({ message: "Writing the summary…", variant: "info", duration: 60_000 })
+    if (instructions === undefined) return
+    toast.show({ message: "Writing the summary…", variant: "info", duration: 60_000 })
 
-    // The summary is written in a temporary fork that ends at this point, so
-    // it can't include anything from after it. Marked as pending, the fork is
-    // cleaned up by /tree if OpenCode closes before it is removed below.
-    fork = await context.client.session.fork({ sessionID, ...(next === -1 ? {} : { before: messages[next].id }) })
-    const replaced = savedCompactions(session).filter((c) => c.after === message.created)
-    await markPending(context, fork, session.title, replaced.map((c) => c.id))
-    const result = await context.client.session.generate({
-      sessionID: fork.id,
-      prompt: summaryPrompt(instructions.trim() || undefined),
-    })
-    const summary = result.text.trim()
-    if (!summary) return refuse("The summary came back empty. Nothing changed.")
-
+    const isHere = (c: SavedCompaction) => c.after === message.created
+    const replaced = savedCompactions(session).filter(isHere)
+    const summary = await writeSummary(context, sessionID, next, replaced.map((c) => c.id), instructions.trim())
     const created = Date.now()
-    const compaction: SavedCompaction = {
-      id: `compaction_${created}`,
-      created,
-      after: message.created,
-      until,
-      summary,
-    }
-    await changeSaved(context, sessionID, (saved) => [...saved.filter((c) => c.after !== message.created), compaction])
+    const made = { id: `compaction_${created}`, created, after: message.created, until: last.created, summary }
+    await patchMetadata(context.client, sessionID, (fresh) =>
+      compactionsPatch([...savedCompactions(fresh).filter((c) => !isHere(c)), made]),
+    )
+    // OpenCode goes by the size the model reported last, and compacts by
+    // itself when that plus the new message is over the limit.
+    toast.show({
+      title: "Compacted",
+      message: "The context size updates with the next reply. If it was nearly full, keep your next message short.",
+      variant: "success",
+      duration: 10_000,
+    })
   } catch (error) {
-    context.ui.toast.show({ title: "Compacting failed", message: errorMessage(error), variant: "error" })
-    return false
+    const title = error instanceof Refusal ? undefined : "Compacting failed"
+    toast.show({ title, message: errorMessage(error), variant: "error" })
   } finally {
-    if (fork) await context.client.session.remove({ sessionID: fork.id }).catch(() => undefined)
+    compacting.delete(sessionID)
   }
-  // OpenCode goes by the size the model reported last, and compacts by itself
-  // when that plus the new message is over the limit.
-  context.ui.toast.show({
-    title: "Compacted",
-    message: "The context size updates with the next reply. If it was nearly full, keep your next message short.",
-    variant: "success",
-    duration: 10_000,
-  })
-  return true
 }
+
+/** Removes a compaction made in /tree. The model gets the full history again. */
+export const removeCompaction = (context: Context, sessionID: string, id: string): Promise<void> =>
+  patchMetadata(context.client, sessionID, (session) =>
+    compactionsPatch(savedCompactions(session).filter((c) => c.id !== id)),
+  )
 
 /** Shows a warning when a compaction could not be applied. Returns a cleanup function. */
 export function watchSkipped(context: Context): () => void {

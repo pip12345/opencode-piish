@@ -50,7 +50,7 @@ export type SavedCompaction = {
 }
 
 /** Session metadata key for saved compactions. */
-export const COMPACTIONS_KEY = "piish.convo-tree.compactions"
+const COMPACTIONS_KEY = "piish.convo-tree.compactions"
 
 type WithMetadata = { readonly metadata?: Readonly<Record<string, unknown>> }
 
@@ -58,6 +58,11 @@ export function savedCompactions(session: WithMetadata): readonly SavedCompactio
   const value = session.metadata?.[COMPACTIONS_KEY]
   return Array.isArray(value) ? (value as SavedCompaction[]) : []
 }
+
+/** The metadata change that saves these compactions, in place of the ones a session has. */
+export const compactionsPatch = (compactions: readonly SavedCompaction[]) => ({
+  [COMPACTIONS_KEY]: compactions.length > 0 ? [...compactions] : undefined,
+})
 
 // ---- Steps ----
 
@@ -133,7 +138,7 @@ export type Member = {
   readonly anchor: string | undefined
 }
 
-export type History = { readonly session: SessionInfo; readonly steps: readonly Step[] }
+type History = { readonly session: SessionInfo; readonly steps: readonly Step[] }
 
 /** Works out what each session of a family shows, sources before forks (see Member). */
 export function linkFamily(histories: ReadonlyMap<string, History>): Map<string, Member> {

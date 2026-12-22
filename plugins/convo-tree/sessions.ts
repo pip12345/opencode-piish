@@ -9,7 +9,7 @@
  * A "family" is one conversation: a session that is not a fork, plus every
  * fork reachable from it through `fork.sessionID`.
  */
-import type { OpenCodeClient, Project, SessionInfo, SessionMessageInfo } from "@opencode/client"
+import type { JsonValue, OpenCodeClient, Project, SessionInfo, SessionMessageInfo } from "@opencode/client"
 import { historyOf, linkFamily, messagesIn, type Member, type StoredMessage } from "./chat"
 
 /** Upper bound on session list pages, so a server bug cannot loop forever. */
@@ -51,14 +51,27 @@ export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[
   return sessions
 }
 
-/** Changes some of a session's metadata. Reads it fresh and keeps the rest. An undefined value removes its key. */
+/** Changes to a session's metadata by key. An undefined value removes the key. */
+export type MetadataPatch = Readonly<Record<string, JsonValue | undefined>>
+
+/**
+ * Changes some of a session's metadata, and optionally its title along with
+ * it. OpenCode only replaces metadata as a whole, so this reads it fresh and
+ * keeps the rest. A function gets the fresh session, for a change that depends
+ * on what is there. All of convo-tree's metadata is saved through here.
+ */
 export async function patchMetadata(
   client: OpenCodeClient,
   sessionID: string,
-  patch: Readonly<Record<string, unknown>>,
+  patch: MetadataPatch | ((session: SessionInfo) => MetadataPatch),
+  title?: string,
 ): Promise<void> {
   const session = await client.session.get({ sessionID })
-  await client.session.update({ sessionID, metadata: { ...(session.metadata ?? {}), ...patch } as never })
+  const changed = { ...session.metadata, ...(typeof patch === "function" ? patch(session) : patch) }
+  const metadata = Object.fromEntries(
+    Object.entries(changed).filter((entry): entry is [string, JsonValue] => entry[1] !== undefined),
+  )
+  await client.session.update({ sessionID, metadata, ...(title ? { title } : {}) })
 }
 
 function textOf(message: SessionMessageInfo): string | undefined {

@@ -5,7 +5,8 @@
  * run started, `idle` when it ended, and `viewed`, the latest finish the user
  * has seen. The TUI sets `viewed` when the session is on screen and the
  * terminal has focus. Its tab bar marks unread tabs from the same times, so
- * /tree and the tabs agree, and the plugin stores nothing itself. *
+ * /tree and the tabs agree, and the plugin stores nothing itself.
+ *
  * This file is .tsx even without JSX: OpenCode provides solid-js to a
  * plugin's .tsx files only, and loading fails if a .ts file imports it.
  */
@@ -31,7 +32,7 @@ export const ACTIVITY_STATUS: Record<Activity, string> = {
   failed: "Failed while you were away",
 }
 
-export function activityOf(session: SessionInfo): Activity | undefined {
+function activityOf(session: SessionInfo): Activity | undefined {
   const { busy, idle, viewed } = session.time
   if (busy !== undefined && busy > (idle ?? -Infinity)) return "working"
   if (idle === undefined || idle <= (viewed ?? -Infinity)) return undefined

@@ -20,7 +20,7 @@ import type { SessionInfo } from "@opencode/client"
 import { askJSON, type SmallModel } from "./model"
 import { patchMetadata } from "./sessions"
 
-export const GROUP_KEY = "piish.convo-tree.group"
+const GROUP_KEY = "piish.convo-tree.group"
 const PLACED_KEY = "piish.convo-tree.group-placed"
 
 /** Longest name of one group kept from the model, so a rambling answer can't make a huge folder name. */

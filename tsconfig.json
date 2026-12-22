@@ -10,7 +10,8 @@
     "strict": true,
     "noUnusedLocals": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["plugins/**/*.ts", "plugins/**/*.tsx"]
+  "include": ["plugins/**/*.ts", "plugins/**/*.tsx", "tests/**/*.ts"]
 }

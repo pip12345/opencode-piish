@@ -5,6 +5,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import type { Step } from "./chat"
+import { errorMessage } from "./errors"
 import { markPending } from "./pending"
 
 /**
@@ -19,7 +20,7 @@ import { markPending } from "./pending"
  * after it. Its session would keep running either way, but the tab shows its
  * progress and its unread dot when it's done, and takes you back to it.
  */
-export function switchBranch(context: Context, fromID: string, toID: string, keepFrom: boolean): void {
+function switchBranch(context: Context, fromID: string, toID: string, keepFrom: boolean): void {
   const tabs = context.ui.tabs
   const index = tabs.enabled() ? tabs.list().findIndex((tab) => tab.sessionID === fromID) : -1
   if (index === -1 || fromID === toID) {
@@ -166,10 +167,4 @@ export async function moveTo(context: Context, request: MoveRequest): Promise<vo
 
   switchBranch(context, request.fromID, sessionID, request.keepFrom)
   if (summary) context.ui.toast.show({ message: "Summary added. It goes along with your next message.", variant: "success" })
-}
-
-export function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (error && typeof error === "object" && "message" in error) return String(error.message)
-  return String(error)
 }

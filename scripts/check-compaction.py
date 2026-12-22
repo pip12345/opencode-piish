@@ -73,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
         delta, finish = {"role": "assistant", "content": f"reply to {text_of(last)[:9]}"}, "stop"
         if last["role"] == "user" and text_of(last).startswith("Summarize this conversation up to here"):
             delta["content"] = "THE-SUMMARY"
+            if "slowly" in text_of(last):
+                time.sleep(6)
         elif last["role"] == "user" and "MUST summarize" in text_of(last):
             # OpenCode only accepts a summary with the headings it asks for.
             headings = dict.fromkeys(re.findall(r"^#{2,3} .+$", text_of(last), re.M))
@@ -297,7 +299,16 @@ def main() -> int:
         for text in ("msg-aaa", "msg-bbb", "msg-ccc"):
             opencode.say(chat, text)
         open_chat(chat)
-        compact_at("msg-ccc")
+        open_tree()
+        tui.press("C")
+        tui.wait_for(r"Compact up to \"msg-ccc\"", 10)
+        tui.press("slowly", "@enter", "@esc")
+        tui.wait_gone(r"^\s+Tree  ", 5)
+        open_tree()
+        checks.check("the temporary fork doesn't show in /tree", not tui.wait_for(r"no messages yet", 1.5))
+        tui.press("C")
+        checks.check("C says so when it is already running", tui.wait_for(r"already being compacted", 5))
+        checks.check("reopening /tree doesn't stop C, and ◇ appears by itself", tui.wait_for(r"◇ compacted", 20))
         opencode.say(chat, "msg-ddd")
         sent("C on the last message compacts everything", "SUMMARY ddd")
 

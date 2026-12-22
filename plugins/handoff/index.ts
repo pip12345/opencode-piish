@@ -35,11 +35,11 @@ export default Plugin.define({
             ].join("\n"),
           },
         ],
-      } as never)
+      })
 
       // Used once. Clearing here, where the instructions are consumed, means
       // an automatic compaction later on can't pick up stale instructions.
-      await ctx.session.update({ sessionID: event.sessionID, metadata: rest as never })
+      await ctx.session.update({ sessionID: event.sessionID, metadata: rest })
     })
   },
 })

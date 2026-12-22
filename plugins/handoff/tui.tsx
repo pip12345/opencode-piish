@@ -28,7 +28,7 @@ export default Plugin.define({
         // It is read from the server, because the TUI's cached copy can be
         // out of date, and writing that back would undo newer changes.
         const { metadata = {} } = await context.client.session.get({ sessionID })
-        await context.client.session.update({ sessionID, metadata: { ...metadata, [FOCUS_KEY]: focus } as never })
+        await context.client.session.update({ sessionID, metadata: { ...metadata, [FOCUS_KEY]: focus } })
         const request = await context.client.session.compact({ sessionID })
         watchOutcome(sessionID, request.id)
         context.ui.toast.show({ title: "Handoff", message: `Compacting with focus: ${focus}`, variant: "info" })
@@ -65,7 +65,7 @@ export default Plugin.define({
       const session = await context.client.session.get({ sessionID }).catch(() => undefined)
       const { [FOCUS_KEY]: focus, ...rest } = session?.metadata ?? {}
       if (focus === undefined) return
-      await context.client.session.update({ sessionID, metadata: rest as never }).catch(() => undefined)
+      await context.client.session.update({ sessionID, metadata: rest }).catch(() => undefined)
     }
 
     context.keymap.layer(() => ({
