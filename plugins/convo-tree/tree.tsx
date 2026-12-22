@@ -16,10 +16,11 @@ import type { Destination } from "@opencode/plugin/tui/context"
 import { createMemo, createSignal, Match, onCleanup, Switch } from "solid-js"
 import { createActivity } from "./activity"
 import { messagesIn } from "./chat"
+import { runningCompactions, watchRunning } from "./compact"
 import { errorMessage } from "./errors"
 import { oneLine, TreeList, type TreeNode } from "./list"
 import { Notice } from "./notice"
-import { isPending, isScratch, removeOldScratch, settlePending } from "./pending"
+import { isPending, settlePending } from "./pending"
 import { loadFamily, loadSessions, rootOf } from "./sessions"
 import { treeActions } from "./tree-actions"
 import { hereKey, searchRows, statusOf, treeRows, type Tree } from "./tree-rows"
@@ -36,36 +37,40 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
   const words = createMemo(() => query().toLowerCase().split(/\s+/).filter(Boolean))
   const activity = createActivity(context)
 
+  // Loads are numbered, so a slow one can't replace what a newer one shows.
+  let loads = 0
   const load = async () => {
+    const mine = ++loads
     try {
       const sessions = await loadSessions(context.client)
       const byID = new Map(sessions.map((s) => [s.id, s]))
       const current = byID.get(props.sessionID)
       if (!current) throw new Error("This session is not a top-level conversation.")
       const root = rootOf(current, byID)
-      const all = sessions.filter((s) => rootOf(s, byID).id === root.id)
-      for (const session of all) if (isScratch(session)) void removeOldScratch(context, session)
-      const family = all.filter((s) => !isScratch(s))
-      const members = await loadFamily(context.client, family)
+      const family = sessions.filter((s) => rootOf(s, byID).id === root.id)
+      const members = await loadFamily(context.client, family, await runningCompactions(context, family))
+      if (mine !== loads) return
       // Pending branches left behind without a message (for example when the
       // TUI closed before they could be cleaned up) are removed here.
       for (const session of family) {
         if (session.id === props.sessionID || !isPending(session)) continue
-        if (messagesIn(members.get(session.id)?.own ?? []).length > 0) continue
-        members.delete(session.id)
+        const own = members.get(session.id)?.own ?? []
+        if (messagesIn(own).length > 0) continue
+        if (own.length === 0) members.delete(session.id)
         void settlePending(context, session.id)
       }
       activity.track(family)
       setError(undefined)
       setTree({ root, members, currentID: props.sessionID })
     } catch (reason) {
-      setError(errorMessage(reason))
+      if (mine === loads) setError(errorMessage(reason))
     }
   }
   void load()
 
-  // A compaction can finish long after its key was pressed, also when /tree
-  // was closed and opened again meanwhile. It is saved in a session's metadata.
+  // A compaction takes a while, and can be started and finish while another
+  // /tree is open. A finished one is saved in a session's metadata.
+  onCleanup(watchRunning(context, () => void load()))
   onCleanup(
     context.data.on("session.metadata.updated", (event) => {
       if (tree()?.members.has(event.data.sessionID)) void load()

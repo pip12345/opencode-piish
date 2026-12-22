@@ -26,7 +26,7 @@ import { oneLine, TreeList, withFolded, type Segment, type TreeNode } from "./li
 import { smallModel, type SmallModel } from "./model"
 import { Notice } from "./notice"
 import { organize, type Progress } from "./organize"
-import { isPending, isScratch } from "./pending"
+import { isPending } from "./pending"
 import { resumeActions } from "./resume-actions"
 import { conversationKey, matching, resumeRows, rowsAround, startFolded, type ResumeRows } from "./resume-rows"
 import {
@@ -127,10 +127,9 @@ export function ResumeView(props: { readonly back: Destination }) {
   const load = async () => {
     try {
       const [sessions, projects] = await Promise.all([loadSessions(context.client), loadProjects(context.client)])
-      // A pending branch is only a position until its first message, and a
-      // scratch fork is never a place to be, so neither counts as a fork (see
-      // pending.ts).
-      const families = buildFamilies(sessions.filter((s) => !isPending(s) && !isScratch(s)))
+      // A pending branch is only a position until its first message, so it
+      // doesn't count as a fork (see pending.ts).
+      const families = buildFamilies(sessions.filter((s) => !isPending(s)))
       activity.track(families.flatMap((f) => f.members))
       const byID = new Map(sessions.map((s) => [s.id, s]))
       const from = props.back.type === "session" ? byID.get(props.back.sessionID) : undefined

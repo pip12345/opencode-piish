@@ -10,7 +10,7 @@
  * fork reachable from it through `fork.sessionID`.
  */
 import type { JsonValue, OpenCodeClient, Project, SessionInfo, SessionMessageInfo } from "@opencode/client"
-import { historyOf, linkFamily, messagesIn, type Member, type StoredMessage } from "./chat"
+import { historyOf, linkFamily, messagesIn, type Member, type RunningCompaction, type StoredMessage } from "./chat"
 
 /** Upper bound on session list pages, so a server bug cannot loop forever. */
 const MAX_PAGES = 50
@@ -51,6 +51,12 @@ export async function loadSessions(client: OpenCodeClient): Promise<SessionInfo[
   return sessions
 }
 
+/** Whether a session is working right now, by the times the server keeps on it (see activity.tsx). */
+export const isBusy = ({ time }: SessionInfo): boolean => time.busy !== undefined && time.busy > (time.idle ?? -Infinity)
+
+/** What patchMetadata needs of a client. A server plugin's context has it too. */
+type SessionClient = { readonly session: Pick<OpenCodeClient["session"], "get" | "update"> }
+
 /** Changes to a session's metadata by key. An undefined value removes the key. */
 export type MetadataPatch = Readonly<Record<string, JsonValue | undefined>>
 
@@ -61,7 +67,7 @@ export type MetadataPatch = Readonly<Record<string, JsonValue | undefined>>
  * on what is there. All of convo-tree's metadata is saved through here.
  */
 export async function patchMetadata(
-  client: OpenCodeClient,
+  client: SessionClient,
   sessionID: string,
   patch: MetadataPatch | ((session: SessionInfo) => MetadataPatch),
   title?: string,
@@ -211,13 +217,17 @@ export function projectForDirectory(projects: readonly Project[], directory: str
     .sort((a, b) => b.canonical.length - a.canonical.length)[0]
 }
 
-/** The sessions of one conversation, linked into a tree (see chat.ts). */
+/** The sessions of one conversation, linked into a tree (see chat.ts). `running` are its unfinished compactions. */
 export async function loadFamily(
   client: OpenCodeClient,
   members: readonly SessionInfo[],
+  running: readonly RunningCompaction[] = [],
 ): Promise<Map<string, Member>> {
   const histories = await Promise.all(
-    members.map(async (session) => ({ session, steps: historyOf(session, await loadMessages(client, session)) })),
+    members.map(async (session) => {
+      const messages = await loadMessages(client, session)
+      return { session, steps: historyOf(session, messages, running.find((r) => r.sessionID === session.id)) }
+    }),
   )
   return linkFamily(new Map(histories.map((history) => [history.session.id, history])))
 }

@@ -17,24 +17,16 @@
  *
  * A pending branch is only ever deleted while it has no user messages or
  * compactions of its own.
- *
- * Scratch forks are something else: copies that convo-tree works in for a
- * moment (see compact.ts), never a place to be. They are left out everywhere,
- * and whoever makes one removes it. One that is still there much later was
- * left behind when OpenCode closed, and /tree removes it.
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
-import { compactionsPatch, savedCompactions } from "./chat"
+import { removeCompactionsPatch, savedCompactions } from "./chat"
+import { runningCompactions } from "./compact"
 import { oneLine } from "./list"
 import { fetchMessages, patchMetadata } from "./sessions"
 
 const PENDING_KEY = "piish.convo-tree.pending"
 const UNNAMED_KEY = "piish.convo-tree.unnamed"
-const SCRATCH_KEY = "piish.convo-tree.scratch"
-
-/** Age after which a scratch fork was left behind. Writing a summary takes far less. */
-const SCRATCH_MAX_AGE_MS = 60 * 60_000
 
 /** How often to check whether the user has left a pending branch. */
 const ROUTE_CHECK_MS = 300
@@ -44,7 +36,6 @@ export const branchTitle = (text: string) => oneLine(text, 60)
 
 export const isPending = (session: SessionInfo | undefined) => session?.metadata?.[PENDING_KEY] === true
 export const isUnnamed = (session: SessionInfo) => session.metadata?.[UNNAMED_KEY] === true
-export const isScratch = (session: SessionInfo) => session.metadata?.[SCRATCH_KEY] === true
 
 /**
  * Branches marked by this TUI. The TUI's session cache may not show a fresh
@@ -53,11 +44,11 @@ export const isScratch = (session: SessionInfo) => session.metadata?.[SCRATCH_KE
  */
 const markedHere = new Set<string>()
 
-/** A fork gets all of its source's saved compactions. This keeps the ones not in `leaveOut`. */
-const keepCompactions = (fork: SessionInfo, leaveOut: readonly string[]) =>
-  compactionsPatch(savedCompactions(fork).filter((c) => !leaveOut.includes(c.id)))
-
-/** Marks a fresh fork as pending and unnamed, and gives it the conversation's own title. */
+/**
+ * Marks a fresh fork as pending and unnamed, and gives it the conversation's
+ * own title. A fork gets all of its source's saved compactions, and `leaveOut`
+ * are the ones it shouldn't have.
+ */
 export async function markPending(
   context: Context,
   fork: SessionInfo,
@@ -66,17 +57,7 @@ export async function markPending(
 ): Promise<void> {
   markedHere.add(fork.id)
   const marks = { [PENDING_KEY]: true, [UNNAMED_KEY]: true }
-  await patchMetadata(context.client, fork.id, { ...keepCompactions(fork, leaveOut), ...marks }, title)
-}
-
-/** Marks a fresh fork as a scratch copy. */
-export const markScratch = (context: Context, fork: SessionInfo, leaveOut: readonly string[]): Promise<void> =>
-  patchMetadata(context.client, fork.id, { ...keepCompactions(fork, leaveOut), [SCRATCH_KEY]: true })
-
-/** Removes a scratch fork that was left behind. A recent one may still be in use, also by another OpenCode window. */
-export async function removeOldScratch(context: Context, session: SessionInfo): Promise<void> {
-  if (Date.now() - session.time.created < SCRATCH_MAX_AGE_MS) return
-  await context.client.session.remove({ sessionID: session.id }).catch(() => undefined)
+  await patchMetadata(context.client, fork.id, { ...removeCompactionsPatch(fork, leaveOut), ...marks }, title)
 }
 
 /**
@@ -84,9 +65,10 @@ export async function removeOldScratch(context: Context, session: SessionInfo): 
  * running or still queued. A failed compaction doesn't count.
  */
 async function hasOwnContent(context: Context, session: SessionInfo): Promise<boolean> {
-  const [messages, inbox] = await Promise.all([
+  const [messages, inbox, compacting] = await Promise.all([
     fetchMessages(context.client, session.id),
     context.client.session.inbox.list({ sessionID: session.id }),
+    runningCompactions(context, [session]),
   ])
   // Copied history keeps its original timestamps, so own messages are the
   // ones created after the fork itself (see chat.ts).
@@ -95,7 +77,7 @@ async function hasOwnContent(context: Context, session: SessionInfo): Promise<bo
       m.created >= session.time.created &&
       (m.type === "user" || (m.type === "compaction" && m.status !== "failed")),
   )
-  const compacted = savedCompactions(session).some((c) => c.created >= session.time.created)
+  const compacted = compacting.length > 0 || savedCompactions(session).some((c) => c.created >= session.time.created)
   return done || compacted || inbox.some((item) => item.type === "user" || item.type === "compaction")
 }
 

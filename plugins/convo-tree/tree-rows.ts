@@ -114,7 +114,11 @@ export function treeRows(
         key,
         // The ◇ is the node unless the row needs the node for ⑂ or ●.
         node: special ?? diamond,
-        label: [...name, ...(special ? [diamond] : []), { text: "compacted", tone: "muted" }],
+        label: [
+          ...name,
+          ...(special ? [diamond] : []),
+          step.running ? { text: "compacting…", tone: "accent" } : { text: "compacted", tone: "muted" },
+        ],
         meta: [{ text: timeAgo(step.created), tone: "muted" }],
         children,
       }
@@ -196,6 +200,7 @@ export function destinationOf(
 /** The line about the selected row at the bottom. */
 export function statusOf(tree: Tree, { target, activity }: Row): string {
   if (target.kind === "step" && target.step.kind === "compaction") {
+    if (target.step.running) return "Writing the summary. Messages you send in this branch wait for it · Ctrl+D stops it"
     return target.step.saved
       ? "Compacted in /tree: the model gets a summary of what came before · Ctrl+D removes it"
       : "Compacted here: the model only sees a summary of what came before"

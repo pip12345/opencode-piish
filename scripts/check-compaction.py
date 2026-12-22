@@ -35,6 +35,7 @@ spec.loader.exec_module(tui_test)
 
 # Longer than what OpenCode's own compaction keeps of a tool result.
 TOOL_OUTPUT_LINES = 400
+SUMMARY_PROMPT = "Summarize this conversation up to here"
 
 
 def text_of(message: dict) -> str:
@@ -52,6 +53,10 @@ class FakeModel(ThreadingHTTPServer):
         self.requests: list[list[dict]] = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
+    def last_summary(self) -> list[dict]:
+        """The last request for a summary."""
+        return next(r for r in reversed(self.requests) if text_of(r[-1]).startswith(SUMMARY_PROMPT))
+
     def last_chat(self) -> list[dict]:
         """The last request that ends in one of the test's own messages, without the system prompt."""
         for messages in reversed(self.requests):
@@ -65,16 +70,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            pass  # OpenCode hangs up when a summary is stopped.
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         messages = body["messages"]
         self.server.requests.append(messages)
         last = messages[-1]
         delta, finish = {"role": "assistant", "content": f"reply to {text_of(last)[:9]}"}, "stop"
-        if last["role"] == "user" and text_of(last).startswith("Summarize this conversation up to here"):
+        if last["role"] == "user" and text_of(last).startswith(SUMMARY_PROMPT):
             delta["content"] = "THE-SUMMARY"
             if "slowly" in text_of(last):
                 time.sleep(6)
+            if "and-fail" in text_of(last):
+                self.send_error(400)
+                return
         elif last["role"] == "user" and "MUST summarize" in text_of(last):
             # OpenCode only accepts a summary with the headings it asks for.
             headings = dict.fromkeys(re.findall(r"^#{2,3} .+$", text_of(last), re.M))
@@ -158,6 +172,9 @@ class OpenCode:
 
     def say(self, session_id: str, text: str) -> None:
         self.api("post", f"/api/session/{session_id}/prompt", {"text": text})
+        self.wait_reply(session_id, text)
+
+    def wait_reply(self, session_id: str, text: str) -> None:
         end = time.time() + 30
         while time.time() < end:
             stored = self.messages(session_id)
@@ -234,15 +251,16 @@ def main() -> int:
 
         tui.settle()
         compact_at("msg-four")
-        asked = [text_of(m) for r in model.requests for m in r if "Summarize this conversation up to here" in text_of(m)]
-        checks.check("the instructions reach the model", asked and "keep the numbers" in asked[-1])
+        asked = model.last_summary()
+        checks.check("the instructions reach the model", "keep the numbers" in text_of(asked[-1]))
+        checks.check("the summary covers one to four, and nothing after", outline(asked) == ["one", "two", "three", "four"])
         tui.press("@esc")
         checks.check(
             "◇ sits between four and five, in one line",
             tui.wait_for(r"○ msg-four *\n *◇ compacted.*\n *○ msg-five", 10),
         )
         forks = [s for s in opencode.api("get", "/api/session?parentID=null&limit=100") if s.get("fork")]
-        checks.check("the temporary fork is gone", not forks)
+        checks.check("no fork is left behind", not forks)
 
         opencode.say(chat, "msg-seven")
         request = sent("the model gets the summary, then five and six", "SUMMARY five tool-result six seven")
@@ -299,21 +317,70 @@ def main() -> int:
         for text in ("msg-aaa", "msg-bbb", "msg-ccc"):
             opencode.say(chat, text)
         open_chat(chat)
-        open_tree()
-        tui.press("C")
-        tui.wait_for(r"Compact up to \"msg-ccc\"", 10)
-        tui.press("slowly", "@enter", "@esc")
-        tui.wait_gone(r"^\s+Tree  ", 5)
-        open_tree()
-        checks.check("the temporary fork doesn't show in /tree", not tui.wait_for(r"no messages yet", 1.5))
+
+        def compact_slowly(instructions: str = "slowly") -> None:
+            open_tree()
+            tui.press("C")
+            tui.wait_for(r"Compact up to ", 10)
+            tui.press(instructions, "@enter")
+
+        def send(text: str) -> None:
+            """Types a message in the chat, without waiting for the reply."""
+            tui.press("@esc")
+            tui.wait_gone(r"^\s+Tree  ", 5)
+            tui.press(text, "@enter")
+
+        compact_slowly()
+        checks.check("◇ compacting… shows where ◇ will be", tui.wait_for(r"● msg-ccc *\n *◇ compacting…", 5))
         tui.press("C")
         checks.check("C says so when it is already running", tui.wait_for(r"already being compacted", 5))
-        checks.check("reopening /tree doesn't stop C, and ◇ appears by itself", tui.wait_for(r"◇ compacted", 20))
+        tui.press("@down")
+        checks.check("the ◇ compacting… row can be selected", tui.wait_for(r"Ctrl\+D stops it", 5))
+        tui.press("@ctrl+d")
+        checks.check("Ctrl+D stops it", tui.wait_for(r"Stopped compacting", 3) and tui.wait_gone(r"◇", 3))
+
+        send("msg-ddd")
+        opencode.wait_reply(chat, "msg-ddd")
+        sent("and the next message has the full history", "aaa bbb ccc ddd")
+
+        compact_slowly()
+        tui.wait_for(r"◇ compacting…", 5)
+        send("msg-wait")
+        checks.check("a message sent meanwhile shows in the chat", tui.wait_for(r"msg-wait", 3))
+        tui.pump(2)
+        checks.check("and waits", outline(model.last_chat())[-1] == "ddd")
+        open_tree()
+        checks.check("reopening /tree shows it is still running", tui.wait_for(r"◇ compacting…", 3))
+        checks.check("and ◇ appears by itself", tui.wait_for(r"◇ compacted", 20))
+        opencode.wait_reply(chat, "msg-wait")
+        sent("the message that waited gets the summary", "SUMMARY wait")
+
+        tui.press("@esc")
+        tui.wait_gone(r"^\s+Tree  ", 5)
+        compact_slowly("slowly and-fail")
+        tui.wait_for(r"◇ compacting…", 5)
+        send("msg-failed")
+        checks.check("a failed summary is reported", tui.wait_for(r"Compacting failed", 20))
+        opencode.wait_reply(chat, "msg-failed")
+        sent("and the message that waited still goes out", "SUMMARY wait failed")
+
+        compact_slowly()
+        tui.wait_for(r"◇ compacting…", 5)
+        tui.close()
+        opencode.say(chat, "msg-closed")
+        sent("closing the window doesn't stop it", "SUMMARY closed")
+
+        # The rest starts from a new chat with one compaction at the end.
+        chat = opencode.api("post", "/api/session", {"title": "moves", "location": {"directory": str(opencode.project)}})["id"]
+        for text in ("msg-aaa", "msg-bbb", "msg-ccc"):
+            opencode.say(chat, text)
+        open_chat(chat)
+        compact_at("msg-ccc")
         opencode.say(chat, "msg-ddd")
         sent("C on the last message compacts everything", "SUMMARY ddd")
 
-        def go_up_and_say(rows: int, text: str) -> str:
-            """Goes to the row that many above ●, and sends a message in the branch that makes."""
+        def go_up(rows: int) -> str:
+            """Goes to the row that many above ●, and returns the branch that makes."""
             open_chat(chat)
             open_tree()
             tui.press(*["@up"] * rows, "@enter")
@@ -321,13 +388,12 @@ def main() -> int:
                 tui.press("@enter")
             tui.wait_gone(r"^\s+Tree  ", 10)
             sessions = opencode.api("get", "/api/session?parentID=null&limit=100")
-            branch = next(s["id"] for s in sessions if s.get("metadata", {}).get("piish.convo-tree.pending"))
-            opencode.say(branch, text)
-            return branch
+            return next(s["id"] for s in sessions if s.get("metadata", {}).get("piish.convo-tree.pending"))
 
-        go_up_and_say(1, "msg-eee")
+        opencode.say(go_up(1), "msg-eee")
         sent("Enter on ◇ continues with the summary", "SUMMARY eee")
-        branch = go_up_and_say(2, "msg-fff")
+        branch = go_up(2)
+        opencode.say(branch, "msg-fff")
         sent("Enter on the message above ◇ continues with the full history", "aaa bbb ccc fff")
         open_chat(branch)
         compact_at("msg-aaa")
@@ -335,6 +401,14 @@ def main() -> int:
         sent("C on a shared message compacts the branch you're in", "SUMMARY bbb ccc fff ggg")
         opencode.say(chat, "msg-hhh")
         sent("and leaves the other branch alone", "SUMMARY ddd hhh")
+
+        branch = go_up(4)
+        compact_slowly()
+        tui.wait_for(r"◇ compacting…", 5)
+        tui.press("@esc", "/new", "@enter")
+        tui.pump(10)
+        opencode.say(branch, "msg-iii")
+        sent("a new branch you leave while C is running stays, and gets its ◇", "SUMMARY iii")
 
         print(f"\n{'all checks passed' if not checks.failed else f'{checks.failed} check(s) failed'}")
         return 1 if checks.failed else 0

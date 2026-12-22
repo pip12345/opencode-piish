@@ -11,6 +11,7 @@ import {
   modelMessages,
   pointAfter,
   savedCompactions,
+  summaryRequest,
   type OutgoingMessage,
   type SavedCompaction,
   type StoredMessage,
@@ -146,6 +147,24 @@ describe("tree", () => {
   })
 })
 
+describe("a compaction that is still running", () => {
+  const running = (after: number) => ({ sessionID: "a", after, started: 2000 })
+  const show = (info: SessionInfo, after: number) =>
+    historyOf(info, messages("a", "one two three"), running(after)).map((step) =>
+      step.running ? `running:${step.id}` : step.saved ? step.id : step.text,
+    )
+
+  test("is shown where it will go", () => {
+    assert.deepEqual(show(session("a"), 20), ["one", "two", "running:running", "three"])
+    assert.deepEqual(show(session("a"), 30), ["one", "two", "three", "running:running"])
+  })
+
+  test("takes the place and ID of the one it replaces, and leaves others alone", () => {
+    const info = session("a", { saved: [compaction("c", 20), compaction("d", 10)] })
+    assert.deepEqual(show(info, 20), ["one", "d", "two", "running:c", "three"])
+  })
+})
+
 describe("pointAfter", () => {
   const saved = [compaction("c", 20)]
   const member = family([session("a", { saved }), messages("a", "one two three four")]).get("a")!
@@ -225,6 +244,22 @@ describe("what the model gets", () => {
   test("one from before OpenCode's own compaction doesn't matter", () => {
     const since = messages("a", "/ four", 100)
     assert.equal(modelMessages(send(since), since, [compaction("c", 20)]), undefined)
+  })
+
+  test("the request for a summary ends at the point, followed by the prompt", () => {
+    const prompt = { role: "user", text: "summarize" }
+    const ask = (saved: readonly SavedCompaction[], after: number) => {
+      const { summary, rest } = summaryRequest([...send(stored), { role: "tool" }, prompt], stored, saved, { after, until: after + 1 })
+      assert.equal(rest.at(-1), prompt)
+      return [summary, ids(rest.slice(0, -1))]
+    }
+    assert.deepEqual(ask([], 20), [undefined, "a:one a:one-reply a:two a:two-reply"])
+    assert.deepEqual(ask([], 30), [undefined, "a:one a:one-reply a:two a:two-reply a:three a:three-reply tool"])
+    // An earlier compaction applies. One at the same point is being replaced, and a later one is out of reach.
+    assert.deepEqual(ask([compaction("c", 10)], 20), ["summary c", "a:two a:two-reply"])
+    assert.deepEqual(ask([compaction("c", 20)], 20), [undefined, "a:one a:one-reply a:two a:two-reply"])
+    assert.deepEqual(ask([compaction("c", 30)], 20), [undefined, "a:one a:one-reply a:two a:two-reply"])
+    assert.throws(() => summaryRequest([...send(stored), prompt], stored, [], { after: 20, until: 999 }), /end of the part/)
   })
 
   test("it throws when the messages can't be matched", () => {

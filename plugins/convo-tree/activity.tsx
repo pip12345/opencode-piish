@@ -14,6 +14,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { createSignal, onCleanup } from "solid-js"
 import type { Segment } from "./list"
+import { isBusy } from "./sessions"
 
 export type Activity = "working" | "done" | "failed"
 
@@ -33,8 +34,8 @@ export const ACTIVITY_STATUS: Record<Activity, string> = {
 }
 
 function activityOf(session: SessionInfo): Activity | undefined {
-  const { busy, idle, viewed } = session.time
-  if (busy !== undefined && busy > (idle ?? -Infinity)) return "working"
+  const { idle, viewed } = session.time
+  if (isBusy(session)) return "working"
   if (idle === undefined || idle <= (viewed ?? -Infinity)) return undefined
   return session.outcome === "failed" ? "failed" : "done"
 }

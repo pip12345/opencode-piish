@@ -4,7 +4,7 @@ import type { SessionInfo } from "@opencode/client"
 import { moveTo, renameSession, type MoveRequest } from "./actions"
 import { isWorking } from "./activity"
 import { messagesIn, type Step } from "./chat"
-import { compactUpTo, removeCompaction } from "./compact"
+import { compactUpTo, removeCompaction, stopCompaction } from "./compact"
 import { errorMessage } from "./errors"
 import { labelsOf, setLabel } from "./labels"
 import { oneLine } from "./list"
@@ -66,6 +66,10 @@ export function treeActions(context: Context, tree: () => Tree | undefined, relo
   /** Enter: goes to the point after the row. */
   const open = async (target: Selected) => {
     const now = tree()
+    if (target?.kind === "step" && target.step.running) {
+      toast.show({ message: "The summary is still being written. You can go here once it's done." })
+      return
+    }
     const move = now && target && destinationOf(now, target)
     if (!move) return
     const { destination } = move
@@ -166,6 +170,7 @@ export function treeActions(context: Context, tree: () => Tree | undefined, relo
     if (target.kind === "session") return deleteEmpty(now, owner)
     const { step } = target
     if (step.kind === "message") return cutMessages(now, owner, step)
+    if (step.running) return stopCompaction(context, owner)
     if (step.saved) return uncompact(owner, step)
     // One of OpenCode's own compactions can't be removed, but a branch that is
     // nothing else can.
@@ -186,7 +191,7 @@ export function treeActions(context: Context, tree: () => Tree | undefined, relo
     }
     const { owner, step } = target
     const onPath = currentPath(now).some((s) => s.id === step.id)
-    await compactUpTo(context, onPath ? now.currentID : owner.id, step)
+    await compactUpTo(context, onPath ? now.members.get(now.currentID)!.session : owner, step)
   }
 
   /** Shift+L: sets or removes the label of a message. */

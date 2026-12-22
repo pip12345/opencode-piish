@@ -64,6 +64,18 @@ export const compactionsPatch = (compactions: readonly SavedCompaction[]) => ({
   [COMPACTIONS_KEY]: compactions.length > 0 ? [...compactions] : undefined,
 })
 
+/** The metadata change that removes some of a session's compactions, by ID. */
+export const removeCompactionsPatch = (session: WithMetadata, ids: readonly string[]) =>
+  compactionsPatch(savedCompactions(session).filter((c) => !ids.includes(c.id)))
+
+/** A compaction whose summary is still being written (see compactor.ts). */
+export type RunningCompaction = {
+  readonly sessionID: string
+  /** Creation time of the user message it comes after. */
+  readonly after: number
+  readonly started: number
+}
+
 // ---- Steps ----
 
 /** One entry of the conversation, as the tree shows it. */
@@ -77,6 +89,8 @@ export type Step = {
   readonly text: string
   /** Set on a compaction made in /tree, as opposed to one of OpenCode's own. */
   readonly saved?: SavedCompaction
+  /** Set while the summary of such a compaction is still being written. `saved` then has no summary yet. */
+  readonly running?: boolean
 }
 
 const isMessage = (step: Step) => step.kind === "message"
@@ -86,17 +100,38 @@ export const messagesIn = (steps: readonly Step[]): readonly Step[] => steps.fil
 /**
  * A session's history as steps: its user messages and completed compactions,
  * oldest first. A saved compaction goes right before the next user message. One
- * whose message is gone (cut, or not copied into this fork) is left out.
+ * whose message is gone (cut, or not copied into this fork) is left out. The
+ * one in `running` is shown where it will go, in place of one already there.
  */
-export function historyOf(session: SessionInfo, messages: readonly StoredMessage[]): Step[] {
+export function historyOf(
+  session: SessionInfo,
+  messages: readonly StoredMessage[],
+  running?: RunningCompaction,
+): Step[] {
   const saved = savedCompactions(session)
   const steps: Step[] = []
   let last: StoredMessage | undefined
   const placeSaved = () => {
-    const compaction = last && saved.find((c) => c.after === last!.created)
+    if (!last) return
+    const after = last.created
+    const done = saved.find((c) => c.after === after)
+    const isRunning = running?.after === after
+    // Keeps the ID of the one it replaces, which a branch made before it
+    // still has to leave out (see pointAfter).
+    const compaction = isRunning
+      ? { id: done?.id ?? "running", created: running.started, after, until: after, summary: "" }
+      : done
     if (!compaction) return
     const { id, created } = compaction
-    steps.push({ kind: "compaction", id, sessionID: session.id, created, text: "", saved: compaction })
+    steps.push({
+      kind: "compaction",
+      id,
+      sessionID: session.id,
+      created,
+      text: "",
+      saved: compaction,
+      ...(isRunning ? { running: true } : {}),
+    })
   }
   for (const message of messages) {
     const { id, created } = message
@@ -238,6 +273,21 @@ export function messageTree(members: ReadonlyMap<string, Member>): TreeItem[] {
 /** A message as OpenCode is about to send it. Tool results and system updates have no ID. */
 export type OutgoingMessage = { readonly role: string; readonly id?: string }
 
+/** What to send: the rest of the messages, after the summary if there is one. */
+export type Trimmed<M> = { readonly summary: string | undefined; readonly rest: readonly M[] }
+
+/**
+ * Where the outgoing messages split after the first `count` stored ones. Tool
+ * results have no ID, and belong to the call right before them.
+ */
+function splitAfter(outgoing: readonly OutgoingMessage[], stored: readonly StoredMessage[], count: number): number {
+  const covered = new Set(stored.slice(0, count).map((m) => m.id))
+  let split = outgoing.findLastIndex((m) => m.id !== undefined && covered.has(m.id)) + 1
+  if (split === 0) throw new Error("none of the compacted messages are in the request")
+  while (outgoing[split]?.role === "tool") split++
+  return split
+}
+
 /**
  * Applies the last saved compaction on the path to the messages OpenCode is
  * about to send: everything up to it is left out, and its summary goes in
@@ -254,7 +304,7 @@ export function modelMessages<M extends OutgoingMessage>(
   outgoing: readonly M[],
   stored: readonly StoredMessage[],
   saved: readonly SavedCompaction[],
-): { readonly summary: string; readonly rest: readonly M[] } | undefined {
+): Trimmed<M> | undefined {
   const at = stored.findLastIndex((m) => m.type === "user" && saved.some((c) => c.after === m.created))
   if (at === -1) return undefined
   const compaction = saved.find((c) => c.after === stored[at].created)!
@@ -264,18 +314,34 @@ export function modelMessages<M extends OutgoingMessage>(
   const replyEnd = reply.findLastIndex((m) => m.created === compaction.until)
   if (replyEnd === -1) throw new Error("the end of the compacted part is not in the session")
 
-  const covered = new Set(stored.slice(0, at + replyEnd + 1).map((m) => m.id))
-  let cut = outgoing.findLastIndex((m) => m.id !== undefined && covered.has(m.id)) + 1
-  if (cut === 0) throw new Error("none of the compacted messages are in the request")
-  // Tool results belong to the call right before them.
-  while (outgoing[cut]?.role === "tool") cut++
-
+  const cut = splitAfter(outgoing, stored, at + replyEnd + 1)
   return {
     summary: compaction.summary,
     // System messages are changes to the instructions, which the summary
     // doesn't cover and which still apply.
     rest: [...outgoing.slice(0, cut).filter((m) => m.role === "system"), ...outgoing.slice(cut)],
   }
+}
+
+/**
+ * The request that writes the summary of a new compaction. OpenCode sends the
+ * whole conversation and then the prompt. This leaves out what comes after the
+ * point, so nothing from there can get into the summary. An earlier compaction
+ * applies as usual, but not one that is being replaced, so the messages behind
+ * that are read again.
+ */
+export function summaryRequest<M extends OutgoingMessage>(
+  outgoing: readonly M[],
+  stored: readonly StoredMessage[],
+  saved: readonly SavedCompaction[],
+  point: { readonly after: number; readonly until: number },
+): Trimmed<M> {
+  const count = stored.findLastIndex((m) => m.created === point.until) + 1
+  if (count === 0) throw new Error("the end of the part to compact is not in the session")
+  const before = outgoing.slice(0, splitAfter(outgoing, stored, count))
+  const others = saved.filter((c) => c.after !== point.after)
+  const { summary, rest } = modelMessages(before, stored.slice(0, count), others) ?? { summary: undefined, rest: before }
+  return { summary, rest: [...rest, outgoing.at(-1)!] }
 }
 
 /** How the summary is put to the model, in the same wrapper OpenCode's own compactions use. */

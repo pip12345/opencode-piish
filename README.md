@@ -139,7 +139,7 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 | `L` (Shift+L) | Label the message, or edit or remove its label |
 | `C` (Shift+C) | Compact everything up to that message and its reply (see [Compacting up to a point](#compacting-up-to-a-point)) |
 | `Ctrl+R` | Rename the session |
-| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch. On a `◇` made with `C`, remove it |
+| `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch. On a `◇` made with `C`, remove it, or stop it while it says `compacting…` |
 | `Esc` | Clear the search, or go back |
 
 ### Moving around and branching
@@ -177,13 +177,14 @@ before:  ○ one                 after C on four:  ○ one
 
 The model then gets the summary, followed by five and six exactly as they were. You're asked for optional instructions on what the summary should keep. The session's model writes it.
 
+- **You can keep typing while it works.** `◇ compacting…` shows in `/tree` until the summary is done. Messages you send in that branch meanwhile appear in the chat right away, and the model answers them once it has the summary. `Ctrl+D` on `◇ compacting…` stops it, and then they go out with the full history. The same happens if the summary fails. Closing the window doesn't stop it.
 - **Nothing is deleted.** The conversation itself doesn't change, only what the model gets. `Ctrl+D` on the `◇` removes it, and the model gets the full messages again.
 - **Branches** made after a `◇` keep it. Branches made before it don't have it, so the tree splits there. On a message that several branches share, `C` compacts the branch you're in.
 - **The context size** updates with the next reply. OpenCode goes by the last size it knows, so when the context is nearly full, keep your first message after `C` short. If that message crosses the limit, OpenCode compacts by itself first.
 - **The latest compaction counts.** After `/compact`, `/handoff` or an automatic compaction, a `◇` from before it no longer matters.
 - **If it can't be applied**, for example because an OpenCode update changed something, your message still goes out with the full history, and you get a warning.
 
-It needs convo-tree's server part, which applies the summary right before each request to the model. While the plugin is off, the model gets the full history. After updating OpenCode, run `scripts/check-compaction.py` (see [Checking compaction](#checking-compaction)).
+It needs convo-tree's server part, which has the summary written and applies it right before each request to the model. While the plugin is off, the model gets the full history. After updating OpenCode, run `scripts/check-compaction.py` (see [Checking compaction](#checking-compaction)).
 
 ### Cutting
 
@@ -308,7 +309,7 @@ By default it only opens `/tree` and `/resume` and searches them, so any session
 
 ### Checking compaction
 
-`scripts/check-compaction.py` checks that compacting in `/tree` still works with the installed OpenCode. Run it after updating OpenCode. It starts a separate OpenCode with its own home folder and a fake model, presses `C` in `/tree`, and compares what the model was sent. It doesn't touch your sessions or use a real model, and takes under a minute:
+`scripts/check-compaction.py` checks that compacting in `/tree` still works with the installed OpenCode. Run it after updating OpenCode. It starts a separate OpenCode with its own home folder and a fake model, presses `C` in `/tree`, and compares what the model was sent. It doesn't touch your sessions or use a real model, and takes one to two minutes:
 
 ```sh
 .venv/bin/python scripts/check-compaction.py
