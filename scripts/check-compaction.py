@@ -410,6 +410,69 @@ def main() -> int:
         opencode.say(branch, "msg-iii")
         sent("a new branch you leave while C is running stays, and gets its ◇", "SUMMARY iii")
 
+        # Two branches that share all but their last messages. The tree draws the
+        # first one's copies, and the window is in the second one.
+        first = opencode.api("post", "/api/session", {"title": "first", "location": {"directory": str(opencode.project)}})["id"]
+        for text in ("msg-aaa", "msg-bbb", "msg-ccc"):
+            opencode.say(first, text)
+        open_chat(first)
+        compact_at("msg-bbb")
+        second = opencode.fork(first)
+        opencode.api("patch", f"/api/session/{second}", {"title": "second"})
+        opencode.say(second, "msg-ddd")
+        sent("two branches share a ◇", "SUMMARY ccc ddd")
+
+        def both(name: str, first_gets: str, second_gets: str) -> None:
+            for branch, text, expected in ((first, "msg-xxx", first_gets), (second, "msg-yyy", second_gets)):
+                opencode.say(branch, text)
+                sent(f"{name}: the {'first' if branch == first else 'second'} branch", expected)
+
+        def select(row: str) -> None:
+            open_chat(second)
+            open_tree()
+            tui.press(*["@up"] * 12)
+            for _ in range(12):
+                if tui.wait_for(row, 0.4):
+                    return
+                tui.press("@down")
+
+        select(r"removes it · In \"second\"")
+        tui.press("C")
+        checks.check("C asks for a message when ◇ is selected", tui.wait_for(r"Select the last message", 5))
+        tui.press(*"msg-bbb")
+        tui.wait_for(r"1 match", 5)
+        tui.press("C")
+        tui.wait_for(r"Compact up to ", 10)
+        tui.press("slowly", "@enter")
+        tui.press("@esc")
+        checks.check("doing a shared ◇ again shows ◇ compacting…", tui.wait_for(r"◇ compacted.*\n *◇ compacting…", 5))
+        tui.press("@up", "@ctrl+d")
+        checks.check("nothing can be removed meanwhile", tui.wait_for(r"\"second\" is still working", 5))
+        tui.press("@down", "@down")
+        tui.wait_for(r"Ctrl\+D stops it · In \"second\"", 5)
+        tui.press("@ctrl+d")
+        checks.check("and it can be stopped", tui.wait_for(r"Stopped compacting", 5))
+
+        select(r"removes it · In \"second\"")
+        tui.press("@ctrl+d")
+        checks.check("removing a shared ◇ names your branch", tui.wait_for(r"Remove this compaction from \"second\"", 5))
+        tui.press("@enter")
+        tui.wait_gone(r"Remove this compaction", 5)
+        tui.pump(1)
+        both("after that", "SUMMARY ccc xxx", "aaa bbb ccc ddd yyy")
+
+        open_chat(second)
+        open_tree()
+        tui.press(*"msg-aaa")
+        tui.wait_for(r"1 match", 5)
+        tui.press("@ctrl+d")
+        checks.check("cutting a shared message names your branch", tui.wait_for(r"Cut \"second\" from \"msg-aaa\"", 5))
+        checks.check("and counts its messages", tui.wait_for(r"Cut 5 messages", 2))
+        tui.press("@enter")
+        tui.wait_gone(r"Cut \"second\"", 5)
+        tui.pump(1)
+        both("after that", "SUMMARY ccc xxx xxx", "yyy")
+
         print(f"\n{'all checks passed' if not checks.failed else f'{checks.failed} check(s) failed'}")
         return 1 if checks.failed else 0
     finally:

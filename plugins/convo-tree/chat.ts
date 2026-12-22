@@ -9,12 +9,17 @@
  * - historyOf: a session's messages as steps, with its saved compactions in
  *   their place.
  * - linkFamily, messageTree: the sessions of a conversation as one tree.
+ * - placesFor: which branch a row of that tree changes.
  * - modelMessages: what the model gets.
  *
  * It makes no calls to OpenCode, so both the TUI and the server part use it.
  *
  * Copies in a fork get new IDs but keep their creation time. Anything that has
  * to survive forking therefore refers to messages by creation time.
+ *
+ * The tree shows the copies of a step as one row, but every branch has its own
+ * copy, and a change only reaches one of them. So where a step is drawn says
+ * nothing about what to change: that always goes through placesFor.
  */
 import type { SessionInfo } from "@opencode/client"
 
@@ -78,19 +83,16 @@ export type RunningCompaction = {
 
 // ---- Steps ----
 
-/** One entry of the conversation, as the tree shows it. */
+/** One entry of a session's history. */
 export type Step = {
   readonly kind: "message" | "compaction"
+  /** Its own in every session, also for the copies in a fork. */
   readonly id: string
-  /** The session that holds it. */
-  readonly sessionID: string
   readonly created: number
   /** A message's text. Empty for a compaction. */
   readonly text: string
   /** Set on a compaction made in /tree, as opposed to one of OpenCode's own. */
   readonly saved?: SavedCompaction
-  /** Set while the summary of such a compaction is still being written. `saved` then has no summary yet. */
-  readonly running?: boolean
 }
 
 const isMessage = (step: Step) => step.kind === "message"
@@ -100,56 +102,36 @@ export const messagesIn = (steps: readonly Step[]): readonly Step[] => steps.fil
 /**
  * A session's history as steps: its user messages and completed compactions,
  * oldest first. A saved compaction goes right before the next user message. One
- * whose message is gone (cut, or not copied into this fork) is left out. The
- * one in `running` is shown where it will go, in place of one already there.
+ * whose message is gone (cut, or not copied into this fork) is left out.
  */
-export function historyOf(
-  session: SessionInfo,
-  messages: readonly StoredMessage[],
-  running?: RunningCompaction,
-): Step[] {
-  const saved = savedCompactions(session)
+export function historyOf(session: SessionInfo, messages: readonly StoredMessage[]): Step[] {
+  const compactions = savedCompactions(session)
   const steps: Step[] = []
   let last: StoredMessage | undefined
   const placeSaved = () => {
-    if (!last) return
-    const after = last.created
-    const done = saved.find((c) => c.after === after)
-    const isRunning = running?.after === after
-    // Keeps the ID of the one it replaces, which a branch made before it
-    // still has to leave out (see pointAfter).
-    const compaction = isRunning
-      ? { id: done?.id ?? "running", created: running.started, after, until: after, summary: "" }
-      : done
-    if (!compaction) return
-    const { id, created } = compaction
-    steps.push({
-      kind: "compaction",
-      id,
-      sessionID: session.id,
-      created,
-      text: "",
-      saved: compaction,
-      ...(isRunning ? { running: true } : {}),
-    })
+    const saved = compactions.find((c) => c.after === last?.created)
+    if (!saved) return
+    // Copies in forks have the same `saved.id`.
+    const id = `${session.id}:${saved.id}`
+    steps.push({ kind: "compaction", id, created: saved.created, text: "", saved })
   }
   for (const message of messages) {
     const { id, created } = message
     if (message.type === "user") {
       placeSaved()
       last = message
-      steps.push({ kind: "message", id, sessionID: session.id, created, text: message.text ?? "" })
+      steps.push({ kind: "message", id, created, text: message.text ?? "" })
     } else if (message.type === "compaction" && message.status === "completed") {
-      steps.push({ kind: "compaction", id, sessionID: session.id, created, text: "" })
+      steps.push({ kind: "compaction", id, created, text: "" })
     }
   }
   placeSaved()
   return steps
 }
 
-/** Whether two steps are the same one, in a session and in a fork of it. */
+/** Whether two steps are copies of the same one, in a session and in a fork of it. */
 const same = (a: Step, b: Step) =>
-  a.kind === b.kind && (a.saved || b.saved ? a.id === b.id : a.created === b.created && a.text === b.text)
+  a.kind === b.kind && a.saved?.id === b.saved?.id && a.created === b.created && a.text === b.text
 
 // ---- Families ----
 
@@ -165,7 +147,9 @@ const same = (a: Step, b: Step) =>
  */
 export type Member = {
   readonly session: SessionInfo
-  /** The whole path from the start to the end of this session. Shared steps are the source's. */
+  /** Everything from the start to the end of this session, as it holds it: with its own copies. */
+  readonly steps: readonly Step[]
+  /** The same steps as the tree shows them, so shared ones are the source's copies. */
   readonly path: readonly Step[]
   /** The end of the path that the tree shows for this session. */
   readonly own: readonly Step[]
@@ -190,6 +174,7 @@ export function linkFamily(histories: ReadonlyMap<string, History>): Map<string,
     const own = steps.slice(shared)
     const member = {
       session,
+      steps,
       own,
       path: [...sourcePath.slice(0, shared), ...own],
       anchor: shared > 0 ? sourcePath[shared - 1].id : undefined,
@@ -203,8 +188,8 @@ export function linkFamily(histories: ReadonlyMap<string, History>): Map<string,
 
 /**
  * The point right after a step and its reply, for branching there: the message
- * that comes next, the path kept up to it, and the saved compactions to leave
- * out. Those sit right after the step, so they aren't part of the path to it.
+ * that comes next, the path kept up to it, and the IDs of the saved compactions
+ * to leave out. Those sit right after the step, so they aren't part of the path to it.
  * Undefined at the end of the session, where there is nothing to branch from.
  */
 export function pointAfter(
@@ -219,7 +204,35 @@ export function pointAfter(
   return {
     next: member.path[end],
     kept: before.filter((step, i) => !skipped(step, i)),
-    leaveOut: before.filter(skipped).map((step) => step.id),
+    leaveOut: before.filter(skipped).map((step) => step.saved!.id),
+  }
+}
+
+/** A step to change, in the branch that the change is for. */
+export type Place = {
+  readonly branch: SessionInfo
+  /** That branch's own copy, so its ID is valid there. */
+  readonly step: Step
+}
+
+/**
+ * Says which branch a change to a step of the tree is for: the one you're in
+ * when the step is on your path, also when the tree draws another branch's
+ * copy of it, and otherwise the one that has it. Everything in /tree that
+ * changes a branch gets it from here, so a row can't mean one branch for one
+ * key and another branch for the next.
+ */
+export function placesFor(
+  members: ReadonlyMap<string, Member>,
+  currentID: string,
+): (owner: SessionInfo, step: Step) => Place {
+  const current = members.get(currentID)
+  const onPath = new Map(current?.path.map((step, i) => [step.id, i]))
+  return (owner, step) => {
+    const at = onPath.get(step.id)
+    return current && at !== undefined
+      ? { branch: current.session, step: current.steps[at] }
+      : { branch: owner, step }
   }
 }
 
@@ -227,14 +240,25 @@ export function pointAfter(
 
 /**
  * One entry in the message tree. A fork with nothing of its own yet is shown
- * as an `empty` entry so it can still be opened and renamed.
+ * as an `empty` entry so it can still be opened and renamed. A compaction that
+ * is still running isn't part of any history yet, so it is an entry of its own
+ * kind, at the spot where the compaction will go.
  */
 export type TreeItem =
   | {
       readonly kind: "step"
+      /** The branch whose copy this is. Not necessarily the one to change (see placesFor). */
       readonly owner: SessionInfo
       readonly step: Step
       /** First entry of a fork, where that branch begins. */
+      readonly forkStart: boolean
+      readonly children: readonly TreeItem[]
+    }
+  | {
+      readonly kind: "running"
+      /** The branch being compacted. */
+      readonly session: SessionInfo
+      readonly started: number
       readonly forkStart: boolean
       readonly children: readonly TreeItem[]
     }
@@ -243,23 +267,50 @@ export type TreeItem =
 /**
  * A family's steps as one tree, the way pi shows a session: each entry's
  * children are what came next, so an entry has several children only where the
- * conversation branched. Children are ordered oldest first.
+ * conversation branched. Children are ordered oldest first. `running` are the
+ * family's unfinished compactions.
  */
-export function messageTree(members: ReadonlyMap<string, Member>): TreeItem[] {
-  // Entries waiting under the step they follow (by ID); `undefined` is the top.
+export function messageTree(
+  members: ReadonlyMap<string, Member>,
+  running: readonly RunningCompaction[] = [],
+): TreeItem[] {
+  // Entries waiting under the one they follow (by ID); `undefined` is the top.
   type Entry = { readonly time: number; readonly item: () => TreeItem }
   const after = new Map<string | undefined, Entry[]>()
   const add = (at: string | undefined, entry: Entry) => after.set(at, [...(after.get(at) ?? []), entry])
   const build = (at: string | undefined): TreeItem[] =>
     (after.get(at) ?? []).sort((a, b) => a.time - b.time).map((entry) => entry.item())
 
+  // A running compaction goes between its message and the next one in its
+  // branch, which then follows it instead.
+  const moved = new Map<string, string>()
+  const compacting = new Set<string>()
+  const startsWithRunning = new Set<string>()
+  for (const { sessionID, after: message, started } of running) {
+    const member = members.get(sessionID)
+    const at = member?.path.findIndex((step) => isMessage(step) && step.created === message) ?? -1
+    if (!member || at === -1) continue
+    compacting.add(sessionID)
+    const { session, path, own } = member
+    const end = path.findIndex((step, i) => i > at && isMessage(step))
+    const next = end === -1 ? undefined : path[end]
+    const id = `running:${sessionID}`
+    const forkStart = Boolean(session.fork) && own[0] === next
+    add((next && moved.get(next.id)) ?? path.at(end === -1 ? -1 : end - 1)!.id, {
+      time: started,
+      item: () => ({ kind: "running", session, started, forkStart, children: build(id) }),
+    })
+    if (next) moved.set(next.id, id)
+    if (forkStart) startsWithRunning.add(sessionID)
+  }
+
   for (const { session, own, anchor } of members.values()) {
-    if (own.length === 0 && session.fork) {
+    if (own.length === 0 && session.fork && !compacting.has(session.id)) {
       add(anchor, { time: session.time.created, item: () => ({ kind: "empty", session }) })
     }
     own.forEach((step, i) => {
-      const forkStart = i === 0 && Boolean(session.fork)
-      add(i === 0 ? anchor : own[i - 1].id, {
+      const forkStart = i === 0 && Boolean(session.fork) && !startsWithRunning.has(session.id)
+      add(moved.get(step.id) ?? (i === 0 ? anchor : own[i - 1].id), {
         time: step.created,
         item: () => ({ kind: "step", owner: session, step, forkStart, children: build(step.id) }),
       })

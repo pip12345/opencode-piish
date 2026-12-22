@@ -10,7 +10,7 @@
  * fork reachable from it through `fork.sessionID`.
  */
 import type { JsonValue, OpenCodeClient, Project, SessionInfo, SessionMessageInfo } from "@opencode/client"
-import { historyOf, linkFamily, messagesIn, type Member, type RunningCompaction, type StoredMessage } from "./chat"
+import { historyOf, linkFamily, messagesIn, type Member, type StoredMessage } from "./chat"
 
 /** Upper bound on session list pages, so a server bug cannot loop forever. */
 const MAX_PAGES = 50
@@ -217,17 +217,13 @@ export function projectForDirectory(projects: readonly Project[], directory: str
     .sort((a, b) => b.canonical.length - a.canonical.length)[0]
 }
 
-/** The sessions of one conversation, linked into a tree (see chat.ts). `running` are its unfinished compactions. */
+/** The sessions of one conversation, linked into a tree (see chat.ts). */
 export async function loadFamily(
   client: OpenCodeClient,
   members: readonly SessionInfo[],
-  running: readonly RunningCompaction[] = [],
 ): Promise<Map<string, Member>> {
   const histories = await Promise.all(
-    members.map(async (session) => {
-      const messages = await loadMessages(client, session)
-      return { session, steps: historyOf(session, messages, running.find((r) => r.sessionID === session.id)) }
-    }),
+    members.map(async (session) => ({ session, steps: historyOf(session, await loadMessages(client, session)) })),
   )
   return linkFamily(new Map(histories.map((history) => [history.session.id, history])))
 }

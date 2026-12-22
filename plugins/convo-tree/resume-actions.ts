@@ -1,7 +1,7 @@
 /** What the keys in /resume do to conversations and groups. Each action shows its own errors. */
 import type { Context } from "@opencode/plugin/tui/context"
 import { renameSession } from "./actions"
-import { isWorking } from "./activity"
+import { isAnyBusy } from "./compact"
 import { errorMessage } from "./errors"
 import { cleanPath, groupOf, isInside, setGroup } from "./groups"
 import { oneLine } from "./list"
@@ -78,8 +78,7 @@ export function resumeActions(context: Context, families: () => readonly Family[
    */
   const remove = async (family: Family, onRemoved: (sessionIDs: readonly string[]) => void) => {
     const ids = family.members.map((s) => s.id)
-    const working = await Promise.all(ids.map((id) => isWorking(context, id)))
-    if (working.some(Boolean)) {
+    if (await isAnyBusy(context, family.members)) {
       toast.show({ message: "This conversation is still working. Stop it first.", variant: "error" })
       return
     }

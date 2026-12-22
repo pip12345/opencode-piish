@@ -3,36 +3,56 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
 import { moveTo, renameSession, type MoveRequest } from "./actions"
 import { isWorking } from "./activity"
-import { messagesIn, type Step } from "./chat"
-import { compactUpTo, removeCompaction, stopCompaction } from "./compact"
+import { messagesIn, type Place, type Step } from "./chat"
+import { compactUpTo, isAnyBusy, removeCompaction, stopCompaction } from "./compact"
 import { errorMessage } from "./errors"
-import { labelsOf, setLabel } from "./labels"
+import { setLabel } from "./labels"
 import { oneLine } from "./list"
-import { currentPath, destinationOf, ownMessages, type Target, type Tree } from "./tree-rows"
+import { currentPath, ownMessages, type Row, type Tree } from "./tree-rows"
 
-type Selected = Target | undefined
+type Selected = Row | undefined
+
+const nameOf = (branch: SessionInfo) => oneLine(branch.title ?? "Untitled", 30)
 
 /** `tree` gives the tree as it is now. `reload` loads it again after a change. */
 export function treeActions(context: Context, tree: () => Tree | undefined, reload: () => Promise<void>) {
   const { toast, dialog } = context.ui
 
-  /** Runs a change and loads the tree again. Shows a message with `title` if it fails. */
-  const change = async (title: string, work: () => Promise<unknown>): Promise<boolean> => {
+  /** Runs a change and loads the tree again. Shows a message with `failed` as its title if that fails. */
+  const change = async (failed: string, work: () => Promise<unknown>): Promise<void> => {
     try {
       await work()
     } catch (error) {
-      toast.show({ title, message: errorMessage(error), variant: "error" })
-      return false
+      toast.show({ title: failed, message: errorMessage(error), variant: "error" })
+      return
     }
     await reload()
+  }
+
+  /** Whether a branch is busy, in which case it can't be changed. Says so. */
+  const refuseBusy = async (branch: SessionInfo): Promise<boolean> => {
+    if (!(await isAnyBusy(context, [branch]))) return false
+    toast.show({ message: `"${nameOf(branch)}" is still working. Stop it first.`, variant: "error" })
     return true
   }
 
-  /** Whether a session is working, in which case it can't be changed. Says so. */
-  const busy = async (sessionID: string): Promise<boolean> => {
-    if (!(await isWorking(context, sessionID))) return false
-    toast.show({ message: "That branch is still working. Stop it first.", variant: "error" })
-    return true
+  /**
+   * Every change that takes something away from a branch goes through here. It
+   * asks first, and checks again after that whether the branch is busy,
+   * because the question can stay open for a while.
+   */
+  const changeBranch = async <T,>(
+    branch: SessionInfo,
+    { failed, ask, work }: {
+      readonly failed: string
+      readonly ask: () => Promise<T | undefined>
+      readonly work: (answer: T) => Promise<unknown>
+    },
+  ): Promise<void> => {
+    if (await refuseBusy(branch)) return
+    const answer = await ask()
+    if (!answer || (await refuseBusy(branch))) return
+    await change(failed, () => work(answer))
   }
 
   /**
@@ -64,14 +84,14 @@ export function treeActions(context: Context, tree: () => Tree | undefined, relo
   }
 
   /** Enter: goes to the point after the row. */
-  const open = async (target: Selected) => {
+  const open = async (row: Selected) => {
     const now = tree()
-    if (target?.kind === "step" && target.step.running) {
+    if (row?.target.kind === "running") {
       toast.show({ message: "The summary is still being written. You can go here once it's done." })
       return
     }
-    const move = now && target && destinationOf(now, target)
-    if (!move) return
+    const move = row?.move?.()
+    if (!now || !move) return
     const { destination } = move
     if (destination.kind === "session" && destination.sessionID === now.currentID) {
       context.ui.router.navigate({ type: "session", sessionID: now.currentID })
@@ -88,42 +108,44 @@ export function treeActions(context: Context, tree: () => Tree | undefined, relo
   }
 
   /**
-   * Removes a message and everything after it from the session that owns it,
-   * with OpenCode's revert. Other branches keep their own copies of what was
-   * cut, and the tree then shows those copies as theirs (see Member in
-   * chat.ts). Optionally also rolls back the files the model edited from that
-   * message on.
+   * Cuts a message and everything after it from a branch, with OpenCode's
+   * revert. Other branches keep their own copies of what was cut, and the tree
+   * then shows those copies as theirs (see Member in chat.ts). Optionally also
+   * rolls back the files the model edited from that message on.
    */
-  const cutMessages = async (now: Tree, { id: sessionID }: SessionInfo, step: Step) => {
-    if (await busy(sessionID)) return
-    const own = ownMessages(now, sessionID)
-    const count = own.length - own.findIndex((s) => s.id === step.id)
+  const cutMessages = (now: Tree, { branch, step }: Place) => {
+    const steps = now.members.get(branch.id)!.steps
+    const count = messagesIn(steps.slice(steps.indexOf(step))).length
     const messages = `${count} message${count === 1 ? "" : "s"}`
-    const choice = await dialog.select<"cut" | "files">({
-      title: `Cut from "${oneLine(step.text, 40)}" onward?`,
-      options: [
-        {
-          title: `Cut ${messages}`,
-          value: "cut",
-          description: "With their replies. Other branches keep their own copies.",
-        },
-        {
-          title: `Cut ${messages} and undo file changes`,
-          value: "files",
-          description: "Also roll back files the model edited from here on.",
-        },
-      ],
-    })
-    if (!choice) return
     const { revert } = context.client.session
-    await change("Cut failed", async () => {
-      try {
-        await revert.stage({ sessionID, messageID: step.id, files: choice === "files" })
-        await revert.commit({ sessionID })
-      } catch (error) {
-        await revert.clear({ sessionID }).catch(() => undefined)
-        throw error
-      }
+    const sessionID = branch.id
+    return changeBranch(branch, {
+      failed: "Cut failed",
+      ask: () =>
+        dialog.select<"cut" | "files">({
+          title: `Cut "${nameOf(branch)}" from "${oneLine(step.text, 30)}" onward?`,
+          options: [
+            {
+              title: `Cut ${messages}`,
+              value: "cut",
+              description: "With their replies. Other branches keep their own copies.",
+            },
+            {
+              title: `Cut ${messages} and undo file changes`,
+              value: "files",
+              description: "Also roll back files the model edited from here on.",
+            },
+          ],
+        }),
+      work: async (choice) => {
+        try {
+          await revert.stage({ sessionID, messageID: step.id, files: choice === "files" })
+          await revert.commit({ sessionID })
+        } catch (error) {
+          await revert.clear({ sessionID }).catch(() => undefined)
+          throw error
+        }
+      },
     })
   }
 
@@ -132,89 +154,87 @@ export function treeActions(context: Context, tree: () => Tree | undefined, relo
    * OpenCode's own fork. Apart from compactions, all it holds are copies its
    * source still shows.
    */
-  const deleteEmpty = async (now: Tree, session: SessionInfo) => {
-    if (session.id === now.currentID) {
+  const deleteEmpty = async (now: Tree, branch: SessionInfo) => {
+    if (branch.id === now.currentID) {
       toast.show({ message: "You're in that branch. Move to another one first." })
       return
     }
-    if (await busy(session.id)) return
-    const ok = await dialog.confirm({
-      title: `Delete "${oneLine(session.title ?? "Untitled", 40)}"?`,
-      message: now.members.get(session.id)?.own.length
-        ? "This branch has no messages of its own, only its compaction summary, which is deleted with it."
-        : "This branch has no messages of its own. Everything in it is still in the branch it came from.",
-      label: { confirm: "Delete" },
-    })
-    if (!ok) return
-    await change("Delete failed", async () => {
-      await context.client.session.remove({ sessionID: session.id })
-      context.ui.tabs.close(session.id)
+    await changeBranch(branch, {
+      failed: "Delete failed",
+      ask: () =>
+        dialog.confirm({
+          title: `Delete "${nameOf(branch)}"?`,
+          message: now.members.get(branch.id)?.own.length
+            ? "This branch has no messages of its own, only its compaction summary, which is deleted with it."
+            : "This branch has no messages of its own. Everything in it is still in the branch it came from.",
+          label: { confirm: "Delete" },
+        }),
+      work: async () => {
+        await context.client.session.remove({ sessionID: branch.id })
+        context.ui.tabs.close(branch.id)
+      },
     })
   }
 
-  const uncompact = async (owner: SessionInfo, step: Step) => {
-    if (await busy(owner.id)) return
-    const ok = await dialog.confirm({
-      title: "Remove this compaction?",
-      message: "The model gets the full messages again instead of the summary, so the context grows back.",
-      label: { confirm: "Remove" },
+  const uncompact = (place: Place) =>
+    changeBranch(place.branch, {
+      failed: "Removing failed",
+      ask: () =>
+        dialog.confirm({
+          title: `Remove this compaction from "${nameOf(place.branch)}"?`,
+          message: "The model gets the full messages there again instead of the summary, so the context grows back.",
+          label: { confirm: "Remove" },
+        }),
+      work: () => removeCompaction(context, place),
     })
-    if (ok) await change("Removing failed", () => removeCompaction(context, owner.id, step.id))
-  }
 
   /** Ctrl+D: removes what the row stands for. */
-  const cut = async (target: Selected) => {
+  const cut = async (row: Selected) => {
     const now = tree()
-    if (!now || !target) return
-    const { owner } = target
-    if (target.kind === "session") return deleteEmpty(now, owner)
+    if (!now || !row) return
+    const { target } = row
+    const { branch } = target
+    if (target.kind === "session") return deleteEmpty(now, branch)
+    if (target.kind === "running") return stopCompaction(context, branch)
     const { step } = target
-    if (step.kind === "message") return cutMessages(now, owner, step)
-    if (step.running) return stopCompaction(context, owner)
-    if (step.saved) return uncompact(owner, step)
+    if (step.kind === "message") return cutMessages(now, target)
+    if (step.saved) return uncompact(target)
     // One of OpenCode's own compactions can't be removed, but a branch that is
     // nothing else can.
-    if (owner.fork && ownMessages(now, owner.id).length === 0) return deleteEmpty(now, owner)
+    const isOwn = now.members.get(branch.id)?.own.includes(step)
+    if (branch.fork && isOwn && ownMessages(now, branch.id).length === 0) return deleteEmpty(now, branch)
     toast.show({ message: "Select one of your messages to cut from." })
   }
 
-  /**
-   * C: compacts up to the selected message. On your path, that happens in the
-   * branch you're in, also when the message is shared with another branch.
-   */
-  const compact = async (target: Selected) => {
-    const now = tree()
-    if (!now) return
-    if (target?.kind !== "step" || target.step.kind !== "message") {
+  /** C: compacts the branch up to the selected message. */
+  const compact = async (row: Selected) => {
+    if (row?.target.kind !== "step" || row.target.step.kind !== "message") {
       toast.show({ message: "Select the last message that should go into the summary." })
       return
     }
-    const { owner, step } = target
-    const onPath = currentPath(now).some((s) => s.id === step.id)
-    await compactUpTo(context, onPath ? now.members.get(now.currentID)!.session : owner, step)
+    await compactUpTo(context, row.target)
   }
 
   /** Shift+L: sets or removes the label of a message. */
-  const editLabel = async (target: Selected) => {
-    if (target?.kind !== "step" || target.step.kind !== "message") {
+  const editLabel = async (row: Selected) => {
+    if (!row?.label) {
       toast.show({ message: "Labels go on messages. Select one of your messages." })
       return
     }
-    const { owner, step } = target
-    const current = labelsOf(owner)[step.id] ?? ""
+    const { sessionID, messageID, text } = row.label
     const value = await dialog.prompt({
       title: "Label",
       description: "Leave empty to remove the label.",
       placeholder: "e.g. decided on JWT",
-      value: current,
+      value: text,
     })
-    if (value === undefined || value.trim() === current) return
-    await change("Label failed", () => setLabel(context, owner.id, step.id, value.trim()))
+    if (value === undefined || value.trim() === text) return
+    await change("Label failed", () => setLabel(context, sessionID, messageID, value.trim()))
   }
 
-  /** Ctrl+R: renames the session the row belongs to. */
-  const rename = async (target: Selected) => {
-    if (target && (await renameSession(context, target.owner))) await reload()
+  /** Ctrl+R: renames the branch. */
+  const rename = async (row: Selected) => {
+    if (row && (await renameSession(context, row.target.branch))) await reload()
   }
 
   return { open, cut, compact, editLabel, rename }

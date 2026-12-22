@@ -6,7 +6,8 @@
  */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
-import { removeCompactionsPatch, type RunningCompaction, type Step } from "./chat"
+import { isWorking } from "./activity"
+import { removeCompactionsPatch, type Place, type RunningCompaction } from "./chat"
 import { errorMessage } from "./errors"
 import { oneLine } from "./list"
 import { ConvoTree } from "./rpc"
@@ -41,13 +42,12 @@ async function whenLoaded<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Compacts `session` up to `message` and its reply, after asking for optional instructions. */
-export async function compactUpTo(context: Context, session: SessionInfo, message: Step): Promise<void> {
+/** Compacts a branch up to a message and its reply, after asking for optional instructions. */
+export async function compactUpTo(context: Context, { branch, step: message }: Place): Promise<void> {
   const { toast, dialog } = context.ui
   const rpc = context.client.rpc(ConvoTree)
-  const folder = inFolderOf(session)
-  // By time, because the row may be the original of a copy in this session.
-  const point = { sessionID: session.id, after: message.created }
+  const folder = inFolderOf(branch)
+  const point = { sessionID: branch.id, after: message.created }
   try {
     await whenLoaded(() => rpc.check(point, folder))
     const instructions = await dialog.prompt({
@@ -98,13 +98,26 @@ export async function runningCompactions(
   return found.flat()
 }
 
+/**
+ * Whether any of these sessions is writing a reply or the summary of a
+ * compaction. Either one goes by the messages it started with, so a session
+ * must not be cut, compacted or deleted meanwhile.
+ */
+export async function isAnyBusy(context: Context, sessions: readonly SessionInfo[]): Promise<boolean> {
+  const [working, compacting] = await Promise.all([
+    Promise.all(sessions.map((s) => isWorking(context, s.id))),
+    runningCompactions(context, sessions),
+  ])
+  return working.some(Boolean) || compacting.some((c) => sessions.some((s) => s.id === c.sessionID))
+}
+
 /** Runs `onChange` when a compaction starts or ends. Returns a cleanup function. */
 export const watchRunning = (context: Context, onChange: () => void): (() => void) =>
   context.client.rpc(ConvoTree).events.on("runningChanged", onChange)
 
-/** Removes a compaction made in /tree. The model gets the full history again. */
-export const removeCompaction = (context: Context, sessionID: string, id: string): Promise<void> =>
-  patchMetadata(context.client, sessionID, (session) => removeCompactionsPatch(session, [id]))
+/** Removes a compaction made in /tree from a branch. The model gets the full history there again. */
+export const removeCompaction = (context: Context, { branch, step }: Place): Promise<void> =>
+  patchMetadata(context.client, branch.id, (session) => removeCompactionsPatch(session, step.saved ? [step.saved.id] : []))
 
 /** Shows a warning when a compaction could not be applied. Returns a cleanup function. */
 export function watchSkipped(context: Context): () => void {

@@ -138,9 +138,11 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 | Typing | Search, as in pi: the tree filters to messages whose text or label contains every typed word. `Backspace` edits the search |
 | `L` (Shift+L) | Label the message, or edit or remove its label |
 | `C` (Shift+C) | Compact everything up to that message and its reply (see [Compacting up to a point](#compacting-up-to-a-point)) |
-| `Ctrl+R` | Rename the session |
+| `Ctrl+R` | Rename the branch |
 | `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch. On a `◇` made with `C`, remove it, or stop it while it says `compacting…` |
 | `Esc` | Clear the search, or go back |
+
+**Which branch changes:** branches share the rows from before they split. On those, `C`, `Ctrl+D` and `Ctrl+R` change the branch you're in. On a row that isn't part of your branch, they change the branch it belongs to. The line at the bottom names that branch (`In "…"`), and so do the questions before something is removed. A label is the exception: it belongs to the message, so every branch that shares the row shows it.
 
 ### Moving around and branching
 
@@ -178,8 +180,8 @@ before:  ○ one                 after C on four:  ○ one
 The model then gets the summary, followed by five and six exactly as they were. You're asked for optional instructions on what the summary should keep. The session's model writes it.
 
 - **You can keep typing while it works.** `◇ compacting…` shows in `/tree` until the summary is done. Messages you send in that branch meanwhile appear in the chat right away, and the model answers them once it has the summary. `Ctrl+D` on `◇ compacting…` stops it, and then they go out with the full history. The same happens if the summary fails. Closing the window doesn't stop it.
-- **Nothing is deleted.** The conversation itself doesn't change, only what the model gets. `Ctrl+D` on the `◇` removes it, and the model gets the full messages again.
-- **Branches** made after a `◇` keep it. Branches made before it don't have it, so the tree splits there. On a message that several branches share, `C` compacts the branch you're in.
+- **Nothing is deleted.** The conversation itself doesn't change, only what the model gets. `Ctrl+D` on the `◇` removes it from your branch, and the model gets the full messages there again.
+- **Branches** made after a `◇` keep it. Branches made before it don't have it, so the tree splits there.
 - **The context size** updates with the next reply. OpenCode goes by the last size it knows, so when the context is nearly full, keep your first message after `C` short. If that message crosses the limit, OpenCode compacts by itself first.
 - **The latest compaction counts.** After `/compact`, `/handoff` or an automatic compaction, a `◇` from before it no longer matters.
 - **If it can't be applied**, for example because an OpenCode update changed something, your message still goes out with the full history, and you get a warning.
@@ -188,9 +190,9 @@ It needs convo-tree's server part, which has the summary written and applies it 
 
 ### Cutting
 
-`Ctrl+D` on a message removes it and everything after it from its branch, after you confirm. This uses OpenCode's revert, the same mechanism as its undo, so the session stays and only the end of it goes. You choose between keeping your files as they are and also rolling back files the model edited from that message on. A branch that is still working can't be cut. Stop it first.
+`Ctrl+D` on a message removes it and everything after it from the branch, after you confirm. This uses OpenCode's revert, the same mechanism as its undo, so the session stays and only the end of it goes. You choose between keeping your files as they are and also rolling back files the model edited from that message on. A branch that is still working or being compacted can't be cut. Stop that first.
 
-Other branches are never touched. A branch made from a point after the cut has its own copy of the history up to that point, so it keeps those messages, and `/tree` then shows them as part of that branch:
+Other branches are never touched. To cut another branch at a message you share with it, go there first. A branch made from a point after the cut has its own copy of the history up to that point, so it keeps those messages, and `/tree` then shows them as part of that branch. Here you're in the branch that ends in D:
 
 ```
 before:  A ─ B ─ C ─ D          after cutting at B:  A

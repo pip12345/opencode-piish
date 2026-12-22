@@ -77,7 +77,9 @@ async function hasOwnContent(context: Context, session: SessionInfo): Promise<bo
       m.created >= session.time.created &&
       (m.type === "user" || (m.type === "compaction" && m.status !== "failed")),
   )
-  const compacted = compacting.length > 0 || savedCompactions(session).some((c) => c.created >= session.time.created)
+  const compacted =
+    compacting.some((c) => c.sessionID === session.id) ||
+    savedCompactions(session).some((c) => c.created >= session.time.created)
   return done || compacted || inbox.some((item) => item.type === "user" || item.type === "compaction")
 }
 

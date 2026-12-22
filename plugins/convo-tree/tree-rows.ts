@@ -5,7 +5,17 @@
 import type { SessionInfo } from "@opencode/client"
 import type { Destination } from "./actions"
 import { ACTIVITY_META, ACTIVITY_STATUS, type Activity } from "./activity"
-import { messagesIn, messageTree, pointAfter, type Member, type Step, type TreeItem } from "./chat"
+import {
+  messagesIn,
+  messageTree,
+  placesFor,
+  pointAfter,
+  type Member,
+  type Place,
+  type RunningCompaction,
+  type Step,
+  type TreeItem,
+} from "./chat"
 import { labelsOf } from "./labels"
 import { oneLine, timeAgo, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, isUnnamed } from "./pending"
@@ -14,16 +24,33 @@ import { branchTitle, isPending, isUnnamed } from "./pending"
 export type Tree = {
   readonly root: SessionInfo
   readonly members: ReadonlyMap<string, Member>
+  /** Compactions whose summary is still being written. */
+  readonly running: readonly RunningCompaction[]
   readonly currentID: string
 }
 
-/** What a row stands for: a step of a branch, or a branch with nothing of its own yet. */
+/**
+ * What the keys change for a row, always in `branch`: a step, a running
+ * compaction, or a branch with nothing of its own yet.
+ */
 export type Target =
-  | { readonly kind: "session"; readonly owner: SessionInfo }
-  | { readonly kind: "step"; readonly owner: SessionInfo; readonly step: Step }
+  | ({ readonly kind: "step" } & Place)
+  | { readonly kind: "running"; readonly branch: SessionInfo }
+  | { readonly kind: "session"; readonly branch: SessionInfo }
+
+/** Where Enter leads, and the path kept there. */
+export type Move = { readonly destination: Destination; readonly kept: readonly Step[] }
 
 export type Row = {
   readonly target: Target
+  /** Not set where Enter can't go (yet). */
+  readonly move?: () => Move
+  /**
+   * A message's label. It says something about the message and not about one
+   * branch, so all branches that share the row share its label. It is kept
+   * with the copy that is drawn.
+   */
+  readonly label?: { readonly sessionID: string; readonly messageID: string; readonly text: string }
   /** Lowercased message text and label, for search. */
   readonly searchText?: string
   /** Set on a branch's last message: whether that branch is working or has news. */
@@ -35,21 +62,25 @@ export const ownMessages = (tree: Tree, sessionID: string): readonly Step[] =>
 
 export const currentPath = (tree: Tree): readonly Step[] => tree.members.get(tree.currentID)?.path ?? []
 
-const stepKey = (step: Step) => `${step.kind}:${step.sessionID}:${step.id}`
-const sessionKey = (sessionID: string) => `s:${sessionID}`
+const isRunning = (tree: Tree, sessionID: string) => tree.running.some((c) => c.sessionID === sessionID)
+
+const stepKey = (step: Step) => `step:${step.id}`
+const sessionKey = (sessionID: string) => `session:${sessionID}`
+const runningKey = (sessionID: string) => `running:${sessionID}`
 
 /**
  * The row for where you are: the current session's last message, or its
  * compaction if it has no messages of its own. In a pending branch with
  * nothing of its own, that's the point you moved to (the last step of its
- * path). Any other such fork has its own row.
+ * path), and the same goes while its first compaction is running. Any other
+ * such fork has its own row.
  */
 export function hereKey(tree: Tree): string {
   const current = tree.members.get(tree.currentID)
   const step =
     messagesIn(current?.own ?? []).at(-1) ??
     current?.own.at(-1) ??
-    (current && isPending(current.session) ? current.path.at(-1) : undefined)
+    (current && (isPending(current.session) || isRunning(tree, tree.currentID)) ? current.path.at(-1) : undefined)
   return step ? stepKey(step) : sessionKey(tree.currentID)
 }
 
@@ -79,10 +110,12 @@ export function treeRows(
   const rows = new Map<string, Row>()
   const onPath = new Set(currentPath(tree).map((step) => step.id))
   const here = hereKey(tree)
+  const placeOf = placesFor(tree.members, tree.currentID)
 
   const emptyBranch = (session: SessionInfo): TreeNode => {
     const key = sessionKey(session.id)
-    rows.set(key, { target: { kind: "session", owner: session } })
+    const member = tree.members.get(session.id)!
+    rows.set(key, { target: { kind: "session", branch: session }, move: () => toSession(member) })
     return {
       key,
       node: key === here ? HERE : undefined,
@@ -94,11 +127,30 @@ export function treeRows(
     }
   }
 
+  const runningCompaction = (item: Extract<TreeItem, { kind: "running" }>): TreeNode => {
+    const { session, started, forkStart, children } = item
+    const key = runningKey(session.id)
+    rows.set(key, { target: { kind: "running", branch: session } })
+    const diamond: Segment = { text: "◇ ", tone: session.id === tree.currentID ? "accent" : "line" }
+    return {
+      key,
+      node: forkStart ? FORK : diamond,
+      label: [
+        ...(forkStart ? [...forkName(session, ownMessages(tree, session.id)[0]), diamond] : []),
+        { text: "compacting…", tone: "accent" },
+      ],
+      meta: [{ text: timeAgo(started), tone: "muted" }],
+      children: children.map(toNode),
+    }
+  }
+
   const toNode = (item: TreeItem): TreeNode => {
     if (item.kind === "empty") return emptyBranch(item.session)
+    if (item.kind === "running") return runningCompaction(item)
     const { owner, step, forkStart } = item
     const key = stepKey(step)
-    const target = { kind: "step", owner, step } as const
+    const target = { kind: "step", ...placeOf(owner, step) } as const
+    const move = () => moveTo(tree, owner, step)
     const children = item.children.map(toNode)
     // Your path reads bright with an accent marker. Other branches are dimmed
     // so the path stands out without a wall of accent color.
@@ -108,25 +160,27 @@ export function treeRows(
     const special = key === here ? HERE : forkStart ? FORK : undefined
 
     if (step.kind === "compaction") {
-      rows.set(key, { target })
+      rows.set(key, { target, move })
       const diamond: Segment = { text: "◇ ", tone: path ? "accent" : "line" }
       return {
         key,
         // The ◇ is the node unless the row needs the node for ⑂ or ●.
         node: special ?? diamond,
-        label: [
-          ...name,
-          ...(special ? [diamond] : []),
-          step.running ? { text: "compacting…", tone: "accent" } : { text: "compacted", tone: "muted" },
-        ],
+        label: [...name, ...(special ? [diamond] : []), { text: "compacted", tone: "muted" }],
         meta: [{ text: timeAgo(step.created), tone: "muted" }],
         children,
       }
     }
 
-    const label = labelsOf(owner)[step.id]
+    const label = labelsOf(owner)[step.id] ?? ""
     const activity = own.at(-1)?.id === step.id ? activityOf(owner.id) : undefined
-    rows.set(key, { target, searchText: `${step.text}\n${label ?? ""}`.toLowerCase(), activity })
+    rows.set(key, {
+      target,
+      move,
+      label: { sessionID: owner.id, messageID: step.id, text: label },
+      searchText: `${step.text}\n${label}`.toLowerCase(),
+      activity,
+    })
     return {
       key,
       node: special ?? { text: "○ ", tone: path ? "accent" : "line" },
@@ -143,8 +197,10 @@ export function treeRows(
   // A pending branch with nothing of its own is a position, not a branch yet,
   // so it gets no row. If you're in one, the dot marks the message you moved
   // to instead (see hereKey).
-  const shown = new Map([...tree.members].filter(([, m]) => !(isPending(m.session) && m.own.length === 0)))
-  return { roots: messageTree(shown).map(toNode), rows }
+  const isPosition = ({ session, own }: Member) =>
+    isPending(session) && own.length === 0 && !isRunning(tree, session.id)
+  const shown = new Map([...tree.members].filter(([, member]) => !isPosition(member)))
+  return { roots: messageTree(shown, tree.running).map(toNode), rows }
 }
 
 /**
@@ -168,50 +224,55 @@ export function searchRows(
   return { roots: prune(roots), matches }
 }
 
+const toSession = ({ session, path }: Member): Move => ({
+  destination: { kind: "session", sessionID: session.id },
+  kept: path,
+})
+
 /**
- * Where Enter on a row leads, and the path kept there.
+ * Where Enter on a step leads, given the branch whose copy is drawn. Going
+ * somewhere changes nothing, so here that one is as good as any other copy.
  *
  * A message means the point right after it and its reply, a compaction the
  * point right after that. At the end of a session, that point is the session
  * itself. If a branch with nothing of its own already starts there, it is
- * reused. Otherwise a new branch is made there (see moveTo). The row of a
- * branch with nothing of its own yet leads to that branch.
+ * reused. Otherwise a new branch is made there (see moveTo in actions.ts).
  */
-export function destinationOf(
-  tree: Tree,
-  target: Target,
-): { readonly destination: Destination; readonly kept: readonly Step[] } | undefined {
-  const toSession = (member: Member) => ({
-    destination: { kind: "session" as const, sessionID: member.session.id },
-    kept: member.path,
-  })
-  const owner = tree.members.get(target.owner.id)
-  if (!owner) return undefined
-  const point = target.kind === "step" ? pointAfter(owner, target.step.id) : undefined
-  if (!point) return toSession(owner)
+function moveTo(tree: Tree, owner: SessionInfo, step: Step): Move {
+  const member = tree.members.get(owner.id)!
+  const point = pointAfter(member, step.id)
+  if (!point) return toSession(member)
   const { next, kept, leaveOut } = point
   const empty = [...tree.members.values()].find(
-    (m) => m.session.fork?.sessionID === owner.session.id && m.own.length === 0 && m.anchor === kept.at(-1)?.id,
+    ({ session, own, anchor }) =>
+      session.fork?.sessionID === owner.id &&
+      own.length === 0 &&
+      anchor === kept.at(-1)?.id &&
+      !isRunning(tree, session.id),
   )
   if (empty) return toSession(empty)
-  return { destination: { kind: "position", owner: owner.session, before: next.id, leaveOut }, kept }
+  return { destination: { kind: "position", owner, before: next.id, leaveOut }, kept }
 }
 
-/** The line about the selected row at the bottom. */
-export function statusOf(tree: Tree, { target, activity }: Row): string {
+/** The line about the selected row at the bottom. It names the branch that the keys change. */
+export function statusOf(tree: Tree, { target, move, activity }: Row): string {
+  const name = (session: SessionInfo) => `"${oneLine(session.title ?? "Untitled", 40)}"`
+  const branch = `In ${name(target.branch)}`
+  if (target.kind === "running") {
+    return `Writing the summary. Messages you send in this branch wait for it · Ctrl+D stops it · ${branch}`
+  }
   if (target.kind === "step" && target.step.kind === "compaction") {
-    if (target.step.running) return "Writing the summary. Messages you send in this branch wait for it · Ctrl+D stops it"
     return target.step.saved
-      ? "Compacted in /tree: the model gets a summary of what came before · Ctrl+D removes it"
+      ? `Compacted in /tree: the model gets a summary of what came before · Ctrl+D removes it · ${branch}`
       : "Compacted here: the model only sees a summary of what came before"
   }
-  const destination = destinationOf(tree, target)?.destination
+  const destination = move?.().destination
   if (!destination) return ""
-  // The branch is named because Ctrl+R renames it.
-  const branch = `In "${oneLine(target.owner.title ?? "Untitled", 40)}"`
-  const news = activity ? [ACTIVITY_STATUS[activity]] : []
   if (destination.kind === "position") return `Going here starts a new branch when you type · ${branch}`
-  if (destination.sessionID === tree.currentID) return [...news, "You are here", branch].join(" · ")
+  if (destination.sessionID === tree.currentID) return `You are here · ${branch}`
   if (target.kind === "session") return `Branch with no messages yet · ${branch}`
-  return [...news, branch].join(" · ")
+  // The end of another branch, on a message that yours has as well.
+  const other = tree.members.get(destination.sessionID)
+  const leads = other && destination.sessionID !== target.branch.id ? [`Enter goes to ${name(other.session)}`] : []
+  return [...(activity ? [ACTIVITY_STATUS[activity]] : []), ...leads, branch].join(" · ")
 }

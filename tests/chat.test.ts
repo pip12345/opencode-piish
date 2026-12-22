@@ -9,10 +9,13 @@ import {
   messagesIn,
   messageTree,
   modelMessages,
+  placesFor,
   pointAfter,
   savedCompactions,
   summaryRequest,
+  type Member,
   type OutgoingMessage,
+  type RunningCompaction,
   type SavedCompaction,
   type StoredMessage,
   type TreeItem,
@@ -60,12 +63,13 @@ function family(...sessions: Loaded[]) {
   return linkFamily(new Map(sessions.map(([info, list]) => [info.id, { session: info, steps: historyOf(info, list) }])))
 }
 
-/** The tree as nested text: `one(two three)` is one followed by two branches. ⑂ starts a fork. */
+/** The tree as nested text: `one(two three)` is one followed by two branches. ⑂ starts a fork, … is still running. */
 function draw(items: readonly TreeItem[]): string {
   return items
     .map((item) => {
       if (item.kind === "empty") return `⑂empty`
-      const name = item.step.kind === "message" ? item.step.text : item.step.saved ? "◇" : "/"
+      const name =
+        item.kind === "running" ? "…" : item.step.kind === "message" ? item.step.text : item.step.saved ? "◇" : "/"
       const children = draw(item.children)
       return `${item.forkStart ? "⑂" : ""}${name}${children ? `(${children})` : ""}`
     })
@@ -73,6 +77,8 @@ function draw(items: readonly TreeItem[]): string {
 }
 
 const drawFamily = (...sessions: Loaded[]) => draw(messageTree(family(...sessions)))
+
+const running = (sessionID: string, after: number): RunningCompaction => ({ sessionID, after, started: 2000 })
 
 describe("tree", () => {
   test("a session is one line, with OpenCode's compactions in place", () => {
@@ -134,6 +140,15 @@ describe("tree", () => {
     assert.equal(drawFamily([session("a"), plain], [session("b", { from: "a", saved }), fork]), "one(two ⑂◇(two))")
   })
 
+  test("branches that share a compaction but split before it each show their own", () => {
+    const later = compaction("c", 20)
+    const tree = drawFamily(
+      [session("a", { saved: [later] }), messages("a", "one two three")],
+      [session("b", { from: "a", saved: [compaction("d", 10), later] }), messages("b", "one two three")],
+    )
+    assert.equal(tree, "one(two(◇(three)) ⑂◇(two(◇(three))))")
+  })
+
   test("a fork whose source is gone shows its whole history", () => {
     assert.equal(drawFamily([session("b", { from: "gone" }), messages("b", "one two")]), "⑂one(two)")
   })
@@ -148,20 +163,173 @@ describe("tree", () => {
 })
 
 describe("a compaction that is still running", () => {
-  const running = (after: number) => ({ sessionID: "a", after, started: 2000 })
-  const show = (info: SessionInfo, after: number) =>
-    historyOf(info, messages("a", "one two three"), running(after)).map((step) =>
-      step.running ? `running:${step.id}` : step.saved ? step.id : step.text,
-    )
+  const show = (jobs: readonly RunningCompaction[], ...sessions: Loaded[]) =>
+    draw(messageTree(family(...sessions), jobs))
+  const a = [session("a"), messages("a", "one two three")] as const
 
   test("is shown where it will go", () => {
-    assert.deepEqual(show(session("a"), 20), ["one", "two", "running:running", "three"])
-    assert.deepEqual(show(session("a"), 30), ["one", "two", "three", "running:running"])
+    assert.equal(show([running("a", 20)], a), "one(two(…(three)))")
+    assert.equal(show([running("a", 30)], a), "one(two(three(…)))")
   })
 
-  test("takes the place and ID of the one it replaces, and leaves others alone", () => {
-    const info = session("a", { saved: [compaction("c", 20), compaction("d", 10)] })
-    assert.deepEqual(show(info, 20), ["one", "d", "two", "running:c", "three"])
+  test("comes after the one it replaces, also when that is shared", () => {
+    const saved = [compaction("c", 20)]
+    const source = [session("a", { saved }), messages("a", "one two three")] as const
+    const fork = [
+      session("b", { from: "a", saved }),
+      [...messages("b", "one two three"), ...messages("b", "x", 40)],
+    ] as const
+    assert.equal(show([running("b", 20)], source, fork), "one(two(◇(…(three(⑂x)))))")
+  })
+
+  test("starts the branch when nothing in it follows", () => {
+    const fork = [session("b", { from: "a", created: 25 }), messages("b", "one two")] as const
+    assert.equal(show([running("b", 20)], a, fork), "one(two(three ⑂…))")
+  })
+
+  test("starts the branch when only its own messages follow", () => {
+    const fork = [session("b", { from: "a", created: 25 }), [...messages("b", "one"), ...messages("b", "x", 40)]] as const
+    assert.equal(show([running("b", 10)], a, fork), "one(two(three) ⑂…(x))")
+  })
+
+  test("every branch has its own, and one for a message that is gone is left out", () => {
+    const fork = [session("b", { from: "a", created: 35 }), messages("b", "one two three")] as const
+    assert.equal(show([running("a", 20), running("b", 20)], a, fork), "one(two(…(…(three))))")
+    assert.equal(show([running("a", 999)], a), "one(two(three))")
+  })
+})
+
+describe("which branch a row changes", () => {
+  const members = family(
+    [session("a"), messages("a", "one two three")],
+    [session("b", { from: "a", created: 25 }), [...messages("b", "one two"), ...messages("b", "x", 40)]],
+  )
+  const from = (currentID: string, owner: string, at: number) => {
+    const member = members.get(owner)!
+    const { branch, step } = placesFor(members, currentID)(member.session, member.path[at])
+    return `${branch.id} ${step.id}`
+  }
+
+  test("is the one you're in when it's on your path", () => {
+    assert.equal(from("b", "a", 1), "b b:two")
+    assert.equal(from("a", "a", 1), "a a:two")
+    assert.equal(from("b", "b", 2), "b b:x")
+  })
+  test("is the row's own when it isn't", () => {
+    assert.equal(from("b", "a", 2), "a a:three")
+    assert.equal(from("a", "b", 2), "b b:x")
+  })
+})
+
+/**
+ * Makes conversations the way the plugin does, with random messages, branches,
+ * compactions and cuts, and checks every row from every branch.
+ */
+describe("in any conversation", () => {
+  type Stored = { info: SessionInfo; list: StoredMessage[] }
+
+  /** Repeatable random numbers below `n`. */
+  function numbers(seed: number) {
+    let state = seed
+    return (n: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff
+      return (state >> 8) % n
+    }
+  }
+
+  function grow(seed: number) {
+    const below = numbers(seed)
+    const pick = <T,>(list: readonly T[]): T => list[below(list.length)]
+    const sessions: Stored[] = [{ info: session("s0"), list: messages("s0", "m0") }]
+    const usersOf = ({ list }: Stored) => list.filter((m) => m.type === "user")
+    const link = () => family(...sessions.map(({ info, list }) => [info, list] as const))
+    const compact = (target: Stored, after: number, id: string) => {
+      const others = savedCompactions(target.info).filter((c) => c.after !== after)
+      target.info = { ...target.info, metadata: compactionsPatch([...others, compaction(id, after)]) } as SessionInfo
+    }
+    for (let time = 100; time < 100 + 30 * 100; time += 100) {
+      const target = pick(sessions)
+      const users = usersOf(target)
+      const action = below(10)
+      if (action < 4 || users.length === 0) target.list.push(...messages(target.info.id, `m${time}`, time))
+      else if (action < 5) target.list.push(...messages(target.info.id, "/", time))
+      else if (action < 7) compact(target, pick(users).created, `c${time}`)
+      else if (action < 8) target.list = target.list.slice(0, target.list.indexOf(pick(users)))
+      else {
+        // Enter on a row that isn't the end of its session.
+        const member = link().get(target.info.id)!
+        const point = member.path.length > 0 ? pointAfter(member, pick(member.path).id) : undefined
+        if (!point) continue
+        const id = `s${sessions.length}`
+        const saved = savedCompactions(target.info).filter((c) => !point.leaveOut.includes(c.id))
+        const list = target.list
+          .slice(0, target.list.findIndex((m) => m.created === point.next.created))
+          .map((m) => ({ ...m, id: `${id}:${m.id.split(":").at(-1)}` }))
+        sessions.push({ info: session(id, { from: target.info.id, created: time, saved }), list })
+        const forked = link().get(id)!
+        assert.deepEqual(forked.path.map((s) => s.id), point.kept.map((s) => s.id), "a new branch has the path kept")
+      }
+    }
+    const jobs = sessions
+      .filter((s) => usersOf(s).length > 0 && below(3) === 0)
+      .map((s) => running(s.info.id, pick(usersOf(s)).created))
+    return { members: link(), jobs }
+  }
+
+  const same = (a: { created: number; text: string }, b: { created: number; text: string }) =>
+    a.created === b.created && a.text === b.text
+
+  function check({ members, jobs }: { members: Map<string, Member>; jobs: readonly RunningCompaction[] }) {
+    const drawn = new Map<string, readonly string[]>()
+    const rows: Extract<TreeItem, { kind: "step" }>[] = []
+    const runningRows: string[] = []
+    const walk = (items: readonly TreeItem[], path: readonly string[]) => {
+      for (const item of items) {
+        if (item.kind === "empty") continue
+        if (item.kind === "running") {
+          runningRows.push(item.session.id)
+          walk(item.children, path)
+          continue
+        }
+        assert.ok(!drawn.has(item.step.id), "a step is drawn once")
+        const here = [...path, item.step.id]
+        drawn.set(item.step.id, here)
+        rows.push(item)
+        walk(item.children, here)
+      }
+    }
+    walk(messageTree(members, jobs), [])
+
+    assert.deepEqual(runningRows.sort(), jobs.map((j) => j.sessionID).sort(), "every running compaction is drawn once")
+    for (const { path, steps } of members.values()) {
+      const ids = path.map((s) => s.id)
+      assert.deepEqual(ids.length > 0 ? drawn.get(ids.at(-1)!) : [], ids, "the tree shows a branch's whole path")
+      assert.ok(steps.length === path.length && steps.every((s, i) => same(s, path[i])), "and that is what it holds")
+    }
+
+    for (const [currentID, current] of members) {
+      const placeOf = placesFor(members, currentID)
+      for (const { owner, step } of rows) {
+        const place = placeOf(owner, step)
+        const mine = current.path.includes(step)
+        assert.equal(place.branch.id, mine ? currentID : owner.id, "your branch when it's on your path")
+        assert.ok(members.get(place.branch.id)!.steps.includes(place.step), "the step is in the branch that changes")
+        assert.ok(same(place.step, step) && place.step.saved?.id === step.saved?.id, "and it is the one you selected")
+      }
+    }
+    return rows.length
+  }
+
+  test("every row is drawn once and changes the right branch", () => {
+    let rows = 0
+    for (let seed = 1; seed <= 300; seed++) {
+      try {
+        rows += check(grow(seed))
+      } catch (error) {
+        throw new Error(`seed ${seed}: ${(error as Error).message}`, { cause: error })
+      }
+    }
+    assert.ok(rows > 3000, `enough to go by (${rows} rows)`)
   })
 })
 
@@ -179,8 +347,8 @@ describe("pointAfter", () => {
     assert.equal(pointAfter(member, "a:two")!.kept.at(-1)!.id, "a:two")
   })
   test("on a compaction keeps it", () => {
-    assert.deepEqual(texts("c"), ["three", "one two", ""])
-    assert.equal(pointAfter(member, "c")!.kept.at(-1)!.id, "c")
+    assert.deepEqual(texts("a:c"), ["three", "one two", ""])
+    assert.equal(pointAfter(member, "a:c")!.kept.at(-1)!.id, "a:c")
   })
   test("doesn't exist at the end, or for something not on the path", () => {
     assert.equal(texts("a:four"), undefined)

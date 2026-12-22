@@ -57,11 +57,12 @@ export default Plugin.define({
     /** Sessions already warned about, so a long tool run warns once. */
     const warned = new Set<string>()
 
-    const load = async (sessionID: SessionRequest["sessionID"]) => {
-      const [session, context] = await Promise.all([ctx.session.get({ sessionID }), ctx.session.context({ sessionID })])
-      const stored = context.map((m): StoredMessage => ({ id: m.id, type: m.type, created: m.time.created }))
-      return { saved: savedCompactions(session), stored }
-    }
+    type SessionID = SessionRequest["sessionID"]
+    const savedIn = async (sessionID: SessionID) => savedCompactions(await ctx.session.get({ sessionID }))
+    const storedIn = async (sessionID: SessionID) =>
+      (await ctx.session.context({ sessionID })).map(
+        (m): StoredMessage => ({ id: m.id, type: m.type, created: m.time.created }),
+      )
 
     const replace = (messages: SessionRequestMessage[], { summary, rest }: Trimmed<SessionRequestMessage>) => {
       messages.splice(0, messages.length, ...rest)
@@ -71,8 +72,10 @@ export default Plugin.define({
     const apply = async ({ sessionID, messages }: SessionRequest) => {
       await compactor.settled(sessionID)
       try {
-        const { saved, stored } = await load(sessionID)
-        const result = modelMessages(messages, stored, saved)
+        const saved = await savedIn(sessionID)
+        // Most chats have none, and loading a long history takes a while.
+        if (saved.length === 0) return
+        const result = modelMessages(messages, await storedIn(sessionID), saved)
         if (result) replace(messages, result)
         warned.delete(sessionID)
       } catch (error) {
@@ -89,7 +92,7 @@ export default Plugin.define({
     await ctx.session.hook("generate", async (event) => {
       const own = compactor.ownRequest(event.sessionID, event.messages)
       if (!own) return apply(event)
-      const { saved, stored } = await load(event.sessionID)
+      const [saved, stored] = await Promise.all([savedIn(event.sessionID), storedIn(event.sessionID)])
       replace(event.messages, summaryRequest(event.messages, stored, saved, own.point))
       own.trimmed = true
     })

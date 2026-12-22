@@ -48,20 +48,23 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
       if (!current) throw new Error("This session is not a top-level conversation.")
       const root = rootOf(current, byID)
       const family = sessions.filter((s) => rootOf(s, byID).id === root.id)
-      const members = await loadFamily(context.client, family, await runningCompactions(context, family))
+      const [members, running] = await Promise.all([
+        loadFamily(context.client, family),
+        runningCompactions(context, family),
+      ])
       if (mine !== loads) return
       // Pending branches left behind without a message (for example when the
       // TUI closed before they could be cleaned up) are removed here.
       for (const session of family) {
         if (session.id === props.sessionID || !isPending(session)) continue
         const own = members.get(session.id)?.own ?? []
-        if (messagesIn(own).length > 0) continue
+        if (messagesIn(own).length > 0 || running.some((c) => c.sessionID === session.id)) continue
         if (own.length === 0) members.delete(session.id)
         void settlePending(context, session.id)
       }
       activity.track(family)
       setError(undefined)
-      setTree({ root, members, currentID: props.sessionID })
+      setTree({ root, members, running, currentID: props.sessionID })
     } catch (reason) {
       if (mine === loads) setError(errorMessage(reason))
     }
@@ -85,7 +88,6 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     words().length > 0 ? searchRows(all().roots, all().rows, words()) : { roots: all().roots, matches: 0 },
   )
   const rowOf = (node: TreeNode | undefined) => (node ? all().rows.get(node.key) : undefined)
-  const targetOf = (node: TreeNode | undefined) => rowOf(node)?.target
   const actions = treeActions(context, tree, load)
 
   const status = (node: TreeNode | undefined) => {
@@ -132,7 +134,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
             collapsed={query() ? new Set<string>() : collapsed()}
             onCollapsedChange={setCollapsed}
             initialKey={hereKey(value())}
-            onOpen={(node) => void actions.open(targetOf(node))}
+            onOpen={(node) => void actions.open(rowOf(node))}
             onBack={() => (query() ? setQuery("") : context.ui.router.navigate(props.back))}
             status={status}
             search={{
@@ -142,10 +144,10 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
               onBackspace: () => setQuery(query().slice(0, -1)),
             }}
             commands={(selected) => [
-              { bind: "shift+l", run: () => void actions.editLabel(targetOf(selected)) },
-              { bind: "shift+c", run: () => void actions.compact(targetOf(selected)) },
-              { bind: "ctrl+d", run: () => void actions.cut(targetOf(selected)) },
-              { bind: "ctrl+r", run: () => void actions.rename(targetOf(selected)) },
+              { bind: "shift+l", run: () => void actions.editLabel(rowOf(selected)) },
+              { bind: "shift+c", run: () => void actions.compact(rowOf(selected)) },
+              { bind: "ctrl+d", run: () => void actions.cut(rowOf(selected)) },
+              { bind: "ctrl+r", run: () => void actions.rename(rowOf(selected)) },
             ]}
           />
         )}
