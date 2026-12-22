@@ -1,7 +1,6 @@
 /** The context size of a point in the conversation, for the line at the bottom of /tree. */
 import type { Context } from "@opencode/plugin/tui/context"
 import type { SessionInfo } from "@opencode/client"
-import type { ContextSize } from "./chat"
 
 function formatTokens(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`
@@ -17,9 +16,7 @@ export function contextLimit(context: Context, session: SessionInfo | undefined)
   return models?.find((m) => m.providerID === model?.providerID && m.id === model?.id)?.limit?.context || undefined
 }
 
-/** Such as "ctx 93k (9%)". A size from before a compaction has no share, because the model no longer gets that. */
-export function contextText({ tokens, kind }: ContextSize, limit: number | undefined): string {
-  if (kind === "before") return `ctx was ${formatTokens(tokens)}`
-  const share = limit ? ` (${Math.round((tokens / limit) * 100)}%)` : ""
-  return `ctx ${kind === "about" ? "~" : ""}${formatTokens(tokens)}${share}`
+/** Such as "ctx 93k (9%)". */
+export function contextText(tokens: number, limit: number | undefined): string {
+  return `ctx ${formatTokens(tokens)}${limit ? ` (${Math.round((tokens / limit) * 100)}%)` : ""}`
 }

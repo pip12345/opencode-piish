@@ -231,28 +231,22 @@ describe("context size", () => {
       if (at !== -1 && tokens) list[at] = { ...list[at], tokens }
     }
     return historyOf(session("a", { saved }), list)
-      .map(({ context }) => (context ? `${context.kind} ${context.tokens}` : "none"))
-      .join(", ")
+      .map(({ context }) => context ?? "-")
+      .join(" ")
   }
 
-  test("is what the reply counted", () => assert.equal(sizes("one:5 two:9"), "exact 5, exact 9"))
-  test("is the last known one after an interrupted reply", () => {
-    assert.equal(sizes("one two:9 three"), "none, exact 9, about 9")
-  })
+  test("is what the reply counted", () => assert.equal(sizes("one:5 two:9"), "5 9"))
+  test("is the last known one after an interrupted reply", () => assert.equal(sizes("one two:9 three"), "- 9 9"))
   test("starts again after one of OpenCode's compactions", () => {
-    assert.equal(sizes("one:5 / two three:3"), "exact 5, before 5, none, exact 3")
+    assert.equal(sizes("one:5 / two three:3"), "5 - - 3")
   })
-  test("is from before a compaction for the messages it kept", () => {
-    assert.equal(sizes("one:5 two:9 three", [compaction("c", 10)]), "exact 5, before 5, before 9, before 9")
-  })
-  test("is exact again after the first reply with the summary", () => {
-    const made = { ...compaction("c", 10), created: 25 }
-    assert.equal(sizes("one:5 two:9 three:4 four", [made]), "exact 5, before 5, before 9, exact 4, about 4")
+  test("stays what it was when you compact later, and isn't shown on the compaction", () => {
+    assert.equal(sizes("one:5 two:9 three", [compaction("c", 10)]), "5 - 9 9")
   })
   test("counts the last step of a reply with several", () => {
     const list = messages("a", "one").map((m) => (m.type === "assistant" ? { ...m, tokens: 5 } : m))
     const steps = historyOf(session("a"), [...list, { id: "more", type: "assistant", created: 12, tokens: 8 }])
-    assert.deepEqual(steps[0].context, { tokens: 8, kind: "exact" })
+    assert.equal(steps[0].context, 8)
   })
 })
 

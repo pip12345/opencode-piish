@@ -85,15 +85,6 @@ export type RunningCompaction = {
 
 // ---- Steps ----
 
-/**
- * How full the context was at a step, from what the model last counted there:
- * - exact: counted at the end of this message's reply.
- * - about: that reply has no count, because it was interrupted. This is the one before it.
- * - before: counted before a compaction that this step has or comes after, so
- *   the model gets less there now. How much less is known after its next reply.
- */
-export type ContextSize = { readonly tokens: number; readonly kind: "exact" | "about" | "before" }
-
 /** One entry of a session's history. */
 export type Step = {
   readonly kind: "message" | "compaction"
@@ -104,8 +95,11 @@ export type Step = {
   readonly text: string
   /** Set on a compaction made in /tree, as opposed to one of OpenCode's own. */
   readonly saved?: SavedCompaction
-  /** Undefined when nothing was counted yet. */
-  readonly context?: ContextSize | undefined
+  /**
+   * On a message: how big the context was after its reply, in tokens. If that
+   * reply was interrupted before it was counted, the last count before it.
+   */
+  readonly context?: number | undefined
 }
 
 const isMessage = (step: Step) => step.kind === "message"
@@ -120,19 +114,17 @@ export const messagesIn = (steps: readonly Step[]): readonly Step[] => steps.fil
 export function historyOf(session: SessionInfo, messages: readonly StoredMessage[]): Step[] {
   const saved = savedCompactions(session)
   const steps: Step[] = []
-  // The last count that still says something about the context, and the last
-  // saved compaction so far.
-  let counted: Count | undefined
-  let applied: SavedCompaction | undefined
+  // The last count, until one of OpenCode's compactions makes it meaningless.
+  let counted: number | undefined
 
   for (const turn of turnsOf(messages)) {
     const user = turn[0].type === "user" ? turn[0] : undefined
     let atEnd = counted
     const compactions: Step[] = []
     for (const { id, type, status, created, tokens } of turn) {
-      if (tokens) atEnd = counted = { tokens, at: created }
+      if (tokens) atEnd = counted = tokens
       if (type !== "compaction" || status !== "completed") continue
-      compactions.push({ kind: "compaction", id, created, text: "", context: sizeBefore(counted) })
+      compactions.push({ kind: "compaction", id, created, text: "" })
       counted = undefined
     }
     if (!user) {
@@ -140,13 +132,12 @@ export function historyOf(session: SessionInfo, messages: readonly StoredMessage
       continue
     }
     const { id, created, text = "" } = user
-    steps.push({ kind: "message", id, created, text, context: sizeAt(atEnd, created, applied) }, ...compactions)
+    steps.push({ kind: "message", id, created, text, context: atEnd }, ...compactions)
     const own = saved.find((c) => c.after === created)
     if (!own) continue
     // Copies in forks have the same `saved.id`.
     const ownID = `${session.id}:${own.id}`
-    steps.push({ kind: "compaction", id: ownID, created: own.created, text: "", saved: own, context: sizeBefore(atEnd) })
-    applied = own
+    steps.push({ kind: "compaction", id: ownID, created: own.created, text: "", saved: own })
   }
   return steps
 }
@@ -159,23 +150,6 @@ function turnsOf(messages: readonly StoredMessage[]): StoredMessage[][] {
     else turns.at(-1)!.push(message)
   }
   return turns
-}
-
-/** A context size, and the creation time of the reply it was counted for. */
-type Count = { readonly tokens: number; readonly at: number }
-
-const sizeBefore = (count: Count | undefined): ContextSize | undefined =>
-  count && { tokens: count.tokens, kind: "before" }
-
-/** The size after the reply to the message created at `created`, with `applied` as the last saved compaction before it. */
-function sizeAt(
-  count: Count | undefined,
-  created: number,
-  applied: SavedCompaction | undefined,
-): ContextSize | undefined {
-  if (!count) return undefined
-  if (applied && count.at < applied.created) return sizeBefore(count)
-  return { tokens: count.tokens, kind: count.at < created ? "about" : "exact" }
 }
 
 /** Whether two steps are copies of the same one, in a session and in a fork of it. */
