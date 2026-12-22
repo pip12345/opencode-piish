@@ -142,6 +142,11 @@ The current conversation and all of its branches, drawn like pi's `/tree`: a str
 | `Ctrl+D` | Cut the branch from that message onward (see [Cutting](#cutting)). On a `no messages yet` branch, delete that branch. On a `◇` made with `C`, remove it, or stop it while it says `compacting…` |
 | `Esc` | Clear the search, or go back |
 
+**Context size:** the line at the bottom starts with how full the context was at the selected message, counted after its reply, like `ctx 93k (9%)`. The percentage is of the model you have selected now.
+
+- `ctx ~93k`: that reply was interrupted before it was counted, so this is the last count before it.
+- `ctx was 93k`: this was counted before a compaction. You see it on a `◇`, and on messages that `C` kept, where the model gets less now. The new size is known after the next reply.
+
 **Which branch changes:** branches share the rows from before they split. On those, `C`, `Ctrl+D` and `Ctrl+R` change the branch you're in. On a row that isn't part of your branch, they change the branch it belongs to. The line at the bottom names that branch (`In "…"`), and so do the questions before something is removed. A label is the exception: it belongs to the message, so every branch that shares the row shows it.
 
 ### Moving around and branching

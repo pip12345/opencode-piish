@@ -91,14 +91,23 @@ function textOf(message: SessionMessageInfo): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined
 }
 
+/** The size of the context up to and including a reply, as ctx-bar counts it. An interrupted one often has none. */
+function tokensOf(message: SessionMessageInfo): number | undefined {
+  if (message.type !== "assistant" || !message.tokens) return undefined
+  const { input, output, reasoning, cache } = message.tokens
+  return input + output + reasoning + cache.read + cache.write || undefined
+}
+
 function slim(message: SessionMessageInfo): StoredMessage {
   const fields = message as { status?: unknown }
   const text = textOf(message)
+  const tokens = tokensOf(message)
   return {
     id: message.id,
     type: message.type,
     created: message.time.created,
     ...(text !== undefined ? { text } : {}),
+    ...(tokens !== undefined ? { tokens } : {}),
     ...(message.type === "compaction" && typeof fields.status === "string" ? { status: fields.status } : {}),
   }
 }

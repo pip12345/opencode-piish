@@ -221,6 +221,41 @@ describe("which branch a row changes", () => {
   })
 })
 
+describe("context size", () => {
+  /** "one:5" is a message whose reply made the context 5 tokens, "one" one whose reply has no count. */
+  const sizes = (words: string, saved: readonly SavedCompaction[] = []) => {
+    const list = messages("a", words.replace(/:\d+/g, ""))
+    for (const [i, word] of words.split(" ").entries()) {
+      const at = list.findIndex((m) => m.type === "assistant" && m.created === 11 + i * 10)
+      const tokens = Number(word.split(":")[1])
+      if (at !== -1 && tokens) list[at] = { ...list[at], tokens }
+    }
+    return historyOf(session("a", { saved }), list)
+      .map(({ context }) => (context ? `${context.kind} ${context.tokens}` : "none"))
+      .join(", ")
+  }
+
+  test("is what the reply counted", () => assert.equal(sizes("one:5 two:9"), "exact 5, exact 9"))
+  test("is the last known one after an interrupted reply", () => {
+    assert.equal(sizes("one two:9 three"), "none, exact 9, about 9")
+  })
+  test("starts again after one of OpenCode's compactions", () => {
+    assert.equal(sizes("one:5 / two three:3"), "exact 5, before 5, none, exact 3")
+  })
+  test("is from before a compaction for the messages it kept", () => {
+    assert.equal(sizes("one:5 two:9 three", [compaction("c", 10)]), "exact 5, before 5, before 9, before 9")
+  })
+  test("is exact again after the first reply with the summary", () => {
+    const made = { ...compaction("c", 10), created: 25 }
+    assert.equal(sizes("one:5 two:9 three:4 four", [made]), "exact 5, before 5, before 9, exact 4, about 4")
+  })
+  test("counts the last step of a reply with several", () => {
+    const list = messages("a", "one").map((m) => (m.type === "assistant" ? { ...m, tokens: 5 } : m))
+    const steps = historyOf(session("a"), [...list, { id: "more", type: "assistant", created: 12, tokens: 8 }])
+    assert.deepEqual(steps[0].context, { tokens: 8, kind: "exact" })
+  })
+})
+
 /**
  * Makes conversations the way the plugin does, with random messages, branches,
  * compactions and cuts, and checks every row from every branch.

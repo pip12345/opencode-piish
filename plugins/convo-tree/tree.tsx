@@ -17,6 +17,7 @@ import { createMemo, createSignal, Match, onCleanup, Switch } from "solid-js"
 import { createActivity } from "./activity"
 import { messagesIn } from "./chat"
 import { runningCompactions, watchRunning } from "./compact"
+import { contextLimit } from "./context-size"
 import { errorMessage } from "./errors"
 import { oneLine, TreeList, type TreeNode } from "./list"
 import { Notice } from "./notice"
@@ -94,7 +95,7 @@ export function TreeView(props: { readonly sessionID: string; readonly back: Des
     if (words().length > 0 && shown().matches === 0) return `No messages match "${query()}"`
     const value = tree()
     const row = rowOf(node)
-    return value && row ? statusOf(value, row) : ""
+    return value && row ? statusOf(value, row, contextLimit(context, value.members.get(value.currentID)?.session)) : ""
   }
 
   return (

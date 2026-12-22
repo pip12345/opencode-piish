@@ -16,6 +16,7 @@ import {
   type Step,
   type TreeItem,
 } from "./chat"
+import { contextText } from "./context-size"
 import { labelsOf } from "./labels"
 import { oneLine, timeAgo, type Segment, type TreeNode } from "./list"
 import { branchTitle, isPending, isUnnamed } from "./pending"
@@ -254,8 +255,17 @@ function moveTo(tree: Tree, owner: SessionInfo, step: Step): Move {
   return { destination: { kind: "position", owner, before: next.id, leaveOut }, kept }
 }
 
-/** The line about the selected row at the bottom. It names the branch that the keys change. */
-export function statusOf(tree: Tree, { target, move, activity }: Row): string {
+/**
+ * The line about the selected row at the bottom: how full the context was
+ * there, out of `limit`, and what the row is. It names the branch that the
+ * keys change.
+ */
+export function statusOf(tree: Tree, row: Row, limit: number | undefined): string {
+  const context = row.target.kind === "step" ? row.target.step.context : undefined
+  return [...(context ? [contextText(context, limit)] : []), aboutRow(tree, row)].filter(Boolean).join(" · ")
+}
+
+function aboutRow(tree: Tree, { target, move, activity }: Row): string {
   const name = (session: SessionInfo) => `"${oneLine(session.title ?? "Untitled", 40)}"`
   const branch = `In ${name(target.branch)}`
   if (target.kind === "running") {
@@ -263,8 +273,8 @@ export function statusOf(tree: Tree, { target, move, activity }: Row): string {
   }
   if (target.kind === "step" && target.step.kind === "compaction") {
     return target.step.saved
-      ? `Compacted in /tree: the model gets a summary of what came before · Ctrl+D removes it · ${branch}`
-      : "Compacted here: the model only sees a summary of what came before"
+      ? `Compacted with C: a summary replaces what came before · Ctrl+D removes it · ${branch}`
+      : "Compacted here: a summary replaces what came before"
   }
   const destination = move?.().destination
   if (!destination) return ""

@@ -32,6 +32,8 @@ export type StoredMessage = {
   readonly text?: string
   /** Compaction status, such as "completed". */
   readonly status?: string
+  /** On an assistant message: the size of the context with it included, as the model counted it. */
+  readonly tokens?: number
 }
 
 // ---- Saved compactions ----
@@ -83,6 +85,15 @@ export type RunningCompaction = {
 
 // ---- Steps ----
 
+/**
+ * How full the context was at a step, from what the model last counted there:
+ * - exact: counted at the end of this message's reply.
+ * - about: that reply has no count, because it was interrupted. This is the one before it.
+ * - before: counted before a compaction that this step has or comes after, so
+ *   the model gets less there now. How much less is known after its next reply.
+ */
+export type ContextSize = { readonly tokens: number; readonly kind: "exact" | "about" | "before" }
+
 /** One entry of a session's history. */
 export type Step = {
   readonly kind: "message" | "compaction"
@@ -93,6 +104,8 @@ export type Step = {
   readonly text: string
   /** Set on a compaction made in /tree, as opposed to one of OpenCode's own. */
   readonly saved?: SavedCompaction
+  /** Undefined when nothing was counted yet. */
+  readonly context?: ContextSize | undefined
 }
 
 const isMessage = (step: Step) => step.kind === "message"
@@ -105,28 +118,64 @@ export const messagesIn = (steps: readonly Step[]): readonly Step[] => steps.fil
  * whose message is gone (cut, or not copied into this fork) is left out.
  */
 export function historyOf(session: SessionInfo, messages: readonly StoredMessage[]): Step[] {
-  const compactions = savedCompactions(session)
+  const saved = savedCompactions(session)
   const steps: Step[] = []
-  let last: StoredMessage | undefined
-  const placeSaved = () => {
-    const saved = compactions.find((c) => c.after === last?.created)
-    if (!saved) return
-    // Copies in forks have the same `saved.id`.
-    const id = `${session.id}:${saved.id}`
-    steps.push({ kind: "compaction", id, created: saved.created, text: "", saved })
-  }
-  for (const message of messages) {
-    const { id, created } = message
-    if (message.type === "user") {
-      placeSaved()
-      last = message
-      steps.push({ kind: "message", id, created, text: message.text ?? "" })
-    } else if (message.type === "compaction" && message.status === "completed") {
-      steps.push({ kind: "compaction", id, created, text: "" })
+  // The last count that still says something about the context, and the last
+  // saved compaction so far.
+  let counted: Count | undefined
+  let applied: SavedCompaction | undefined
+
+  for (const turn of turnsOf(messages)) {
+    const user = turn[0].type === "user" ? turn[0] : undefined
+    let atEnd = counted
+    const compactions: Step[] = []
+    for (const { id, type, status, created, tokens } of turn) {
+      if (tokens) atEnd = counted = { tokens, at: created }
+      if (type !== "compaction" || status !== "completed") continue
+      compactions.push({ kind: "compaction", id, created, text: "", context: sizeBefore(counted) })
+      counted = undefined
     }
+    if (!user) {
+      steps.push(...compactions)
+      continue
+    }
+    const { id, created, text = "" } = user
+    steps.push({ kind: "message", id, created, text, context: sizeAt(atEnd, created, applied) }, ...compactions)
+    const own = saved.find((c) => c.after === created)
+    if (!own) continue
+    // Copies in forks have the same `saved.id`.
+    const ownID = `${session.id}:${own.id}`
+    steps.push({ kind: "compaction", id: ownID, created: own.created, text: "", saved: own, context: sizeBefore(atEnd) })
+    applied = own
   }
-  placeSaved()
   return steps
+}
+
+/** Each user message with everything up to the next one. What comes before the first is on its own. */
+function turnsOf(messages: readonly StoredMessage[]): StoredMessage[][] {
+  const turns: StoredMessage[][] = []
+  for (const message of messages) {
+    if (message.type === "user" || turns.length === 0) turns.push([message])
+    else turns.at(-1)!.push(message)
+  }
+  return turns
+}
+
+/** A context size, and the creation time of the reply it was counted for. */
+type Count = { readonly tokens: number; readonly at: number }
+
+const sizeBefore = (count: Count | undefined): ContextSize | undefined =>
+  count && { tokens: count.tokens, kind: "before" }
+
+/** The size after the reply to the message created at `created`, with `applied` as the last saved compaction before it. */
+function sizeAt(
+  count: Count | undefined,
+  created: number,
+  applied: SavedCompaction | undefined,
+): ContextSize | undefined {
+  if (!count) return undefined
+  if (applied && count.at < applied.created) return sizeBefore(count)
+  return { tokens: count.tokens, kind: count.at < created ? "about" : "exact" }
 }
 
 /** Whether two steps are copies of the same one, in a session and in a fork of it. */
