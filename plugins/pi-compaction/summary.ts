@@ -1,18 +1,11 @@
 /**
- * How the plugins compact: the prompt for the summary, modeled on pi's, and
- * the request that has it written. /handoff and C in /tree both use this, so
- * their summaries have the same sections and the same level of detail.
+ * The prompt for a compaction summary, modeled on pi's. OpenCode's own prompt
+ * asks for terse bullets and for leaving out what can be found again in the
+ * code. This one asks for everything needed to continue.
  *
- * OpenCode's own prompt, which /compact and automatic compaction use, asks for
- * terse bullets and for leaving out what can be found again in the code. This
- * one asks for everything needed to continue.
- *
- * Not a plugin by itself. scripts/install.sh installs it next to the plugins
- * that import it.
+ * convo-tree uses this too, for C in /tree, if it finds it installed.
+ * `instructions` are the user's, and may be empty.
  */
-import type { SessionDomain } from "@opencode/plugin/promise/session"
-
-/** The prompt for a summary. `instructions` are the user's, and may be empty. */
 export function summaryPrompt(instructions: string): string {
   const focus = instructions.trim()
   return [
@@ -64,18 +57,4 @@ export function summaryPrompt(instructions: string): string {
         ]
       : []),
   ].join("\n")
-}
-
-type Context = { readonly session: Pick<SessionDomain, "generate"> }
-
-/** Has the session's model answer a prompt from summaryPrompt. Throws when it doesn't write anything. */
-export async function writeSummary(
-  ctx: Context,
-  sessionID: string,
-  prompt: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const { text } = await ctx.session.generate({ sessionID, prompt }, { signal })
-  if (!text.trim()) throw new Error("The model returned an empty summary.")
-  return text.trim()
 }

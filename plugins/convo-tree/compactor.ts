@@ -3,12 +3,13 @@
  * in the TUI means that one goes on when its window closes, and that messages
  * sent meanwhile can wait for it (see index.ts).
  */
+import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionRequestMessage } from "@opencode/plugin/promise/session"
-import { summaryPrompt, writeSummary } from "../compaction/summary"
 import { compactionsPatch, savedCompactions, type RunningCompaction } from "./chat"
 import type { CompactInput } from "./rpc"
 import { isBusy, patchMetadata } from "./sessions"
+import { summaryPrompt } from "./summary"
 
 type ServerContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
 
@@ -48,14 +49,16 @@ export function createCompactor(ctx: ServerContext, onChange: () => void) {
   const run = async (job: Job, instructions: string): Promise<void> => {
     const { sessionID, after, stop } = job
     const point = await findPoint(sessionID, after)
-    const prompt = summaryPrompt(instructions)
+    // The ID is how ownRequest knows this request from any other with the same prompt.
+    const prompt = `${await summaryPrompt(instructions)}\n\n(Request ${randomUUID()}. Leave this line out of the summary.)`
     job.request = { prompt, point, trimmed: false }
-    const summary = await writeSummary(ctx, sessionID, prompt, stop.signal)
+    const { text } = await ctx.session.generate({ sessionID, prompt }, { signal: stop.signal })
+    if (!text.trim()) throw new Refusal("The summary came back empty. Nothing changed.")
     // Otherwise the summary would cover the messages that are kept as well.
     if (!job.request.trimmed) throw new Error("the summary request could not be limited to the part to compact")
     stop.signal.throwIfAborted()
     const created = Date.now()
-    const made = { id: `compaction_${created}`, created, ...point, summary }
+    const made = { id: `compaction_${created}`, created, ...point, summary: text.trim() }
     await patchMetadata(ctx, sessionID, (session) =>
       compactionsPatch([...savedCompactions(session).filter((c) => c.after !== after), made]),
     )

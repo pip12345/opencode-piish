@@ -1,13 +1,13 @@
 # opencode-piish
 
-Pi-flavored plugins and a skill for [OpenCode](https://opencode.ai) V2. They bring a few things over from the [pi coding agent](https://pi.dev) that OpenCode doesn't do the same way: a conversation tree with branch summaries, a pi-style `/resume`, focused compaction, a context/quota footer, and an Esc key that interrupts without taking your message back.
+Pi-flavored plugins and a skill for [OpenCode](https://opencode.ai) V2. They bring a few things over from the [pi coding agent](https://pi.dev) that OpenCode doesn't do the same way: a conversation tree with branch summaries, a pi-style `/resume`, detailed compaction summaries, a context/quota footer, and an Esc key that interrupts without taking your message back.
 
-Each plugin and skill is independent. Install the ones you want.
+Install the ones you want. Each works without the others.
 
 | Plugin | Adds |
 | --- | --- |
 | [convo-tree](#convo-tree) | `/resume` and `/tree`: browse conversations by project and topic, see a conversation's branches as a tree, branch off with a summary of where you were, and compact everything up to a point |
-| [handoff](#handoff) | `/handoff [instructions]`: compact the session with a detailed, pi-style summary |
+| [pi-compaction](#pi-compaction) | Detailed, pi-style summaries for every compaction, and `/handoff [instructions]` to compact with instructions |
 | [esc-interrupt](#esc-interrupt) | Esc stops a running reply with one press and keeps your message |
 | [ctx-bar](#ctx-bar) | Context and quota bars in the prompt footer |
 | [web-to-file](#web-to-file) | Large web search and fetch results go to a file, and the model gets an outline instead |
@@ -35,7 +35,7 @@ scripts/install.sh                 # everything
 scripts/install.sh convo-tree      # or only the ones you name
 ```
 
-Run it again after pulling updates. It swaps each folder in one step, so a running OpenCode never picks up a half-copied plugin. convo-tree and handoff share some code, which is installed along with either as the folder `compaction`. It isn't a plugin, so don't list it in your config. Skills go to `skills/` in the config folder, where OpenCode finds them without any config.
+Run it again after pulling updates. It swaps each folder in one step, so a running OpenCode never picks up a half-copied plugin. Skills go to `skills/` in the config folder, where OpenCode finds them without any config.
 
 Then tell OpenCode about them. Paths are relative to the config folder. Plugins that only change the terminal UI go in `~/.config/opencode/cli.json`:
 
@@ -45,11 +45,11 @@ Then tell OpenCode about them. Paths are relative to the config folder. Plugins 
 }
 ```
 
-convo-tree, handoff, web-to-file and audio-drop run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads the TUI parts of convo-tree and handoff automatically, so don't list those in `cli.json` as well:
+convo-tree, pi-compaction, web-to-file and audio-drop run code in the OpenCode server, so they go in `~/.config/opencode/opencode.json(c)` instead. The terminal UI then loads the TUI parts of convo-tree and pi-compaction automatically, so don't list those in `cli.json` as well:
 
 ```jsonc
 {
-  "plugins": ["./convo-tree", "./handoff", "./web-to-file", "./audio-drop"]
+  "plugins": ["./convo-tree", "./pi-compaction", "./web-to-file", "./audio-drop"]
 }
 ```
 
@@ -179,7 +179,7 @@ before:  ○ one                 after C on four:  ○ one
                                                  ● six
 ```
 
-The model then gets the summary, followed by five and six exactly as they were. You're asked for optional instructions on what the summary should keep. The session's model writes it, with the same prompt as [`/handoff`](#handoff).
+The model then gets the summary, followed by five and six exactly as they were. You're asked for optional instructions on what the summary should keep. The session's model writes it, and it's more detailed if [pi-compaction](#pi-compaction) is installed too.
 
 - **You can keep typing while it works.** `◇ compacting…` shows in `/tree` until the summary is done. Messages you send in that branch meanwhile appear in the chat right away, and the model answers them once it has the summary. `Ctrl+D` on `◇ compacting…` stops it, and then they go out with the full history. The same happens if the summary fails. Closing the window doesn't stop it.
 - **Nothing is deleted.** The conversation itself doesn't change, only what the model gets. `Ctrl+D` on the `◇` removes it from your branch, and the model gets the full messages there again.
@@ -205,24 +205,24 @@ Labels are stored in the metadata of the session that owns the message, so they 
 
 Under the hood, OpenCode needs a session to type into, so being placed at a point creates a fork right away. It carries two marks in its session metadata. The "pending" mark means it's deleted if you leave it with nothing of its own, and convo-tree leaves it out of `/tree` and `/resume` while it's there. The "unnamed" mark means it still has the conversation's own title, and your first message there names it. OpenCode's own `/sessions` list does show a pending fork while you're there. Apart from labels, groups, favorites, summaries and compactions, these marks are the only thing convo-tree stores. If OpenCode closes while you're at such a point, the fork is cleaned up the next time `/tree` opens that conversation, unless you compacted it.
 
-## handoff
+## pi-compaction
 
-Compacts the session like OpenCode's `/compact`, but with a detailed summary modeled on pi's, and with optional instructions:
+Replaces the summary OpenCode writes when it compacts with a detailed one, modeled on pi's. This covers `/compact` and automatic compaction, and adds `/handoff` for compacting with instructions:
 
 ```
 /handoff next: write tests for the auth flow
 ```
 
-Run `/handoff` on its own to type the instructions in a dialog, or leave them empty there.
+Run `/handoff` on its own to type the instructions in a dialog. If you leave them empty, it does the same as `/compact`.
 
 OpenCode's own summaries are kept short on purpose: single-line bullets, at most 15 files, and nothing that can be found again in the code. This one asks for everything needed to continue: goal, constraints, progress, decisions and why, next steps, findings, and the files that were changed or read. An earlier summary is carried over instead of condensed. Your instructions get extra attention and steer the next steps, and the rest of the conversation is still covered unless you say to leave something out.
 
-- **Only `/handoff` and `C` in [`/tree`](#compacting-up-to-a-point) use this summary.** `/compact` and automatic compaction keep OpenCode's, and condense an earlier detailed summary when they run after it.
-- **The recent part** next to the summary is still OpenCode's: about 15,000 tokens as text, with long tool results cut. Use `C` in `/tree` to keep recent messages exactly as they are.
-- **Prepared summaries.** When the context is getting full, OpenCode writes its own summary in the background, and then uses that one for any compaction, `/handoff` included. You get a warning when that happens. To prevent it, set `"compaction": { "background": false }` in `opencode.json(c)`. Automatic compaction then pauses the session while it writes its summary.
-- **If the summary fails**, OpenCode writes its own with your instructions added, and you're told why.
+- **Only the summary changes.** OpenCode still decides when to compact, and keeps the recent part next to the summary: about 15,000 tokens as text, with long tool results cut. Use [`C` in `/tree`](#compacting-up-to-a-point) to keep recent messages exactly as they are.
+- **The session's own model** writes it, even if you set another model for OpenCode's `compaction` agent. It also replaces the native compaction that some providers offer.
+- **If the summary fails**, for example because the conversation is already too long for the model, OpenCode writes its own shorter one. You get a warning that says why.
+- **`/handoff` with background compaction.** When the context is getting full, OpenCode has the summary written ahead of time, and then uses that for the next compaction. Instructions you give to `/handoff` after that come too late, and you get a warning. To prevent it, set `"compaction": { "background": false }` in `opencode.json(c)`. Automatic compaction then pauses the session while the summary is written.
 
-How it works: the TUI part stores the instructions on the session (session metadata is never sent to the model) and requests a compaction. The server part's compaction hook removes them, has the session's model write the summary, and hands it to OpenCode, which then skips its own request. The prompt is in `plugins/compaction/summary.ts`.
+How it works: the server part has the session's model write the summary in OpenCode's compaction hook, and hands it to OpenCode, which then skips its own request. `/handoff` sends its instructions to the server part, which keeps them in memory until its compaction starts. The prompt is in `plugins/pi-compaction/summary.ts`.
 
 ## esc-interrupt
 
@@ -292,17 +292,17 @@ npm test
 ```
 scripts/install.sh copy plugins and skills into the OpenCode config folder
 scripts/tui-test.py check the convo-tree views in a real TUI
-scripts/check-compaction.py  check C in /tree and /handoff against the installed OpenCode
+scripts/check-compaction.py     check C in /tree against the installed OpenCode
+scripts/check-pi-compaction.py  check pi-compaction against the installed OpenCode
 tests/             tests for convo-tree's session tree and compaction
 skills/
   find-session/    search session contents (SKILL.md + scripts/search.py)
 plugins/
   audio-drop/      attach audio files named in a prompt
-  compaction/      the summary prompt that convo-tree and handoff share (not a plugin)
   convo-tree/      /resume and /tree (tui.tsx is the TUI part, index.ts the server part)
   ctx-bar/         footer bars
   esc-interrupt/   one-press Esc
-  handoff/         /handoff (index.ts is the server part, tui.tsx the TUI part)
+  pi-compaction/   compaction summaries (index.ts) and /handoff (tui.tsx)
 ```
 
 Each plugin folder is a small package. `package.json` maps `./tui` to the TUI entry and `.` to the server entry. OpenCode loads plugin TypeScript directly, so there is no build step. It provides `solid-js` only to `.tsx` files, so a file that imports it must be `.tsx`, even without JSX. Otherwise the plugin fails to load (the reason is in OpenCode's log).
@@ -321,10 +321,11 @@ By default it only opens `/tree` and `/resume` and searches them, so any session
 
 ### Checking compaction
 
-`scripts/check-compaction.py` checks that compacting in `/tree` and with `/handoff` still works with the installed OpenCode. Run it after updating OpenCode. It starts a separate OpenCode with its own home folder and a fake model, presses `C` in `/tree`, runs `/handoff`, and compares what the model was sent. It doesn't touch your sessions or use a real model, and takes two to three minutes:
+Two scripts check that compacting still works with the installed OpenCode. Run them after updating OpenCode. Each starts a separate OpenCode with its own home folder and a fake model, and compares what the model was sent. They don't touch your sessions or use a real model:
 
 ```sh
-.venv/bin/python scripts/check-compaction.py
+.venv/bin/python scripts/check-compaction.py     # C in /tree, about two minutes
+.venv/bin/python scripts/check-pi-compaction.py  # pi-compaction, under a minute
 ```
 
 How sessions become one tree, and what the model gets, is all in `plugins/convo-tree/chat.ts`. It makes no calls to OpenCode, and `npm test` covers it.

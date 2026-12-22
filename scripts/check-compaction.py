@@ -1,9 +1,8 @@
-"""Check that C in /tree and /handoff work with the installed OpenCode.
+"""Check that compacting in /tree works with the installed OpenCode.
 
 Run this after updating OpenCode. It starts a separate OpenCode with its own
-home folder, this repo's convo-tree and handoff, and a fake model that
-records every request. Then it presses C in /tree, runs /handoff, and checks
-what the model was sent.
+home folder, this repo's convo-tree, and a fake model that records every
+request. Then it presses C in /tree and checks what the model was sent.
 Nothing touches your sessions, your config or a real model.
 
   python3 -m venv .venv && .venv/bin/pip install pyte
@@ -89,18 +88,20 @@ class Handler(BaseHTTPRequestHandler):
             delta["content"] = "THE-SUMMARY"
             if "slowly" in text_of(last):
                 time.sleep(6)
-            if "and-fail" in text_of(last):
+            if any("and-fail" in text_of(m) for m in messages if m["role"] == "user"):
                 self.send_error(400)
                 return
         elif last["role"] == "user" and text_of(last).startswith(OPENCODE_PROMPTS):
             # OpenCode only accepts a summary with the headings it asks for.
             headings = dict.fromkeys(re.findall(r"^#{2,3} .+$", text_of(last), re.M))
             delta["content"] = "\n\n".join(f"{heading}\n- OPENCODE-SUMMARY" for heading in headings)
-        elif last["role"] == "user" and "use-a-tool" in text_of(last):
+        elif last["role"] == "user" and re.match(r"msg-.*use-a-tool", text_of(last)):
             command = json.dumps({"command": f"seq {TOOL_OUTPUT_LINES}"})
             call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "shell", "arguments": command}}
             delta, finish = {"role": "assistant", "tool_calls": [call]}, "tool_calls"
         size = sum(len(json.dumps(m)) for m in messages) // 4
+        if finish == "tool_calls" and "nearly-full" in text_of(last):
+            size = 30000  # Over the limit of the small model, in the middle of a task.
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
@@ -117,19 +118,19 @@ class Handler(BaseHTTPRequestHandler):
 class OpenCode:
     """A separate OpenCode service with its own home folder."""
 
-    def __init__(self, home: pathlib.Path, model_port: int):
+    def __init__(self, home: pathlib.Path, model_port: int, plugins: tuple[str, ...] = ("convo-tree",)):
         self.home = home
         self.project = home / "project"
         self.project.mkdir()
         config = home / ".config" / "opencode"
         config.mkdir(parents=True)
-        for name in ("compaction", "convo-tree", "handoff"):
+        for name in plugins:
             shutil.copytree(REPO / "plugins" / name, config / name)
         (config / "opencode.json").write_text(
             json.dumps(
                 {
                     "$schema": "https://opencode.ai/config.json",
-                    "plugins": ["./convo-tree", "./handoff"],
+                    "plugins": [f"./{name}" for name in plugins],
                     "model": "fake/fake",
                     "permissions": [{"action": "*", "resource": "*", "effect": "allow"}],
                     "providers": {
@@ -480,80 +481,6 @@ def main() -> int:
         tui.wait_gone(r"Cut \"second\"", 5)
         tui.pump(1)
         both("after that", "SUMMARY ccc xxx xxx", "yyy")
-
-        # /handoff, which has the same summary written through OpenCode's own compaction.
-        def new_chat(model_id: str = "fake") -> str:
-            data = {
-                "title": "handoff",
-                "location": {"directory": str(opencode.project)},
-                "model": {"providerID": "fake", "id": model_id},
-            }
-            return opencode.api("post", "/api/session", data)["id"]
-
-        def compactions(session_id: str) -> list[dict]:
-            return [m for m in opencode.messages(session_id) if m["type"] == "compaction"]
-
-        def marked(session_id: str) -> bool:
-            return "piish.handoff.focus" in (opencode.session(session_id).get("metadata") or {})
-
-        def handoff(session_id: str, instructions: str) -> dict:
-            """Runs /handoff in a new window, and returns the compaction once it is over."""
-            before = len(compactions(session_id))
-            open_chat(session_id)
-            tui.press(f"/handoff {instructions}", "@enter")
-            end = time.time() + 40
-            while time.time() < end:
-                tui.pump(0.3)
-                done = compactions(session_id)
-                if len(done) > before and done[-1]["status"] in ("completed", "failed"):
-                    return done[-1]
-            raise RuntimeError("/handoff did nothing")
-
-        chat = new_chat()
-        for text in ("msg-aaa", "msg-bbb", "msg-ccc"):
-            opencode.say(chat, text)
-        start = len(model.requests)
-        result = handoff(chat, "keep the letters")
-        asked = model.requests[start:]
-        checks.check("/handoff saves our summary", result.get("summary") == "THE-SUMMARY")
-        checks.check("with one request, and without OpenCode's prompt", len(asked) == 1 and "keep the letters" in text_of(asked[0][-1]))
-        checks.check("that has the whole conversation", outline(asked[0]) == ["aaa", "bbb", "ccc"])
-        checks.check("the mark is gone", not marked(chat))
-        opencode.say(chat, "msg-ddd")
-        request = sent("then the model gets the summary", "SUMMARY ddd")
-        checks.check("with the recent part next to it", "msg-ccc" in text_of(request[0]))
-
-        result = handoff(chat, "and-fail")
-        checks.check("if our summary fails, OpenCode writes one", "OPENCODE-SUMMARY" in result.get("summary", ""))
-        checks.check("that gets the instructions", any("and-fail" in text_of(m) for m in model.requests[-1]))
-        checks.check("and the user is told why", tui.wait_for(r"ours failed: .*400", 5))
-        checks.check("and no mark is left", not marked(chat))
-
-        opencode.say(chat, "msg-eee")
-        before = len(compactions(chat))
-        opencode.api("post", f"/api/session/{chat}/compact", {})
-        end = time.time() + 30
-        while time.time() < end and not any("summary" in m for m in compactions(chat)[before:]):
-            time.sleep(0.2)
-        checks.check("/compact still uses OpenCode's summary", "OPENCODE-SUMMARY" in compactions(chat)[-1].get("summary", ""))
-
-        chat = new_chat()
-        open_chat(chat)
-        tui.press("/handoff keep the letters", "@enter")
-        checks.check("with nothing to compact, /handoff says so", tui.wait_for(r"Nothing to compact", 10))
-        tui.pump(1)
-        checks.check("and leaves no mark either", not marked(chat))
-
-        chat = new_chat("small")
-        for text in ("msg-aaa", "msg-bbb " + "filler " * 7000, "msg-ccc"):
-            opencode.say(chat, text)
-        time.sleep(2)
-        prepared = any(text_of(r[-1]).startswith(OPENCODE_PROMPTS) and "msg-bbb filler" in str(r) for r in model.requests)
-        checks.check("OpenCode prepares a summary when the context fills up", prepared)
-        result = handoff(chat, "keep the letters")
-        checks.check("which /handoff can't replace", "OPENCODE-SUMMARY" in result.get("summary", ""))
-        checks.check("so it says that", tui.wait_for(r"already prepared", 5))
-        checks.check("and leaves no mark", not marked(chat))
 
         print(f"\n{'all checks passed' if not checks.failed else f'{checks.failed} check(s) failed'}")
         return 1 if checks.failed else 0
